@@ -103,11 +103,17 @@
 
 ---
 
-## 三、对话记忆补偿
+## 三、对话记忆补偿（Spring AI Session）
 
-LLM 已在响应中发起工具调用但尚未返回结果时被中断，对话记忆（ChatMemory）中会残留一条带 `toolCalls` 但缺少对应 tool 结果消息的 assistant 记录。在下次加载会话时，LLM API 可能因此拒绝请求（400）。
+> 注：对话记忆已迁至 Spring AI Session（`AI_SESSION_EVENT` 事件日志），不再使用旧 `ai_chat_memory`。下面描述当前补偿行为。
 
-服务端在 `STOP` 和 WebSocket 连接关闭时，会为每个悬空的工具调用自动补写一条占位结果消息（`"工具调用已被用户中断"`），保证记忆序列完整性。
+LLM 已在响应中发起工具调用但尚未返回结果时被中断，会话事件日志中会残留一条带工具调用（`ToolCallPart`）但缺少对应工具结果消息的 assistant 消息。在下次加载会话时，LLM API 可能因此拒绝请求（400）。
+
+服务端在 `STOP` 时的收尾顺序为：`dispose() → 取消待审批/进行中的工具（单步异常只 WARN、不阻断）→ compensate() → DONE`；其中 `dispose()` 先断开响应流订阅，避免工具取消后下一轮错误结果抢先把“取消异常”写成工具结果。WebSocket 连接关闭路径同样先 `dispose()`、再取消审批/工具并 `shutdown()`，以 `try/finally` 保证仍会执行补偿，最后 `clearSession()`。`SessionToolCallCompensator` 读取 active view 最新一条非 SYSTEM 消息，若其是带 toolCalls 的 assistant 且尚无结果，则通过 `SessionService.getEventVersion` + `appendEvents`（CAS）追加一条 `MESSAGE/TOOL` 的 `ToolResponseMessage` 事件，为每个悬空的工具调用补写内容为 `"工具调用已被用户中断"` 的占位结果，保证会话日志中工具调用序列完整。补偿事件 id 为原 assistant 事件 id 加 `-cancelled`，可幂等重试；CAS 失败或异常只记 WARN，由下一轮开始时 `SessionTurnAdvisor` 的 `UNANSWERED_TOOL_RESULT` 占位（`"No result was recorded for this tool call."`）兜底，二者不会重复补答。
+
+异常断连时，WebSocket 发送已做降级（连接已关闭/发送失败只 WARN 并丢弃待发消息），`cancelAll` 的取消通知发送失败也只 WARN，不会阻断补偿。
+
+未完成的流式助手回复不会写入会话日志（只有完整聚合后的响应才会落库）；已落库的带 toolCalls 的 assistant 消息与补偿后的工具结果会保留，供后续对话继续使用。
 
 ---
 

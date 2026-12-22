@@ -1,7 +1,7 @@
 package com.sfc.ai.core;
 
 import com.sfc.ai.core.channel.MessageChannel;
-import com.sfc.ai.core.memory.ChatMemoryRepairer;
+import com.sfc.ai.core.session.SessionToolCallCompensator;
 import com.sfc.ai.core.tool.SensitiveToolRegistry;
 import com.sfc.ai.service.AiConversationService;
 import com.sfc.ai.service.SensitiveToolCallRecordService;
@@ -13,7 +13,7 @@ import lombok.RequiredArgsConstructor;
  * 业务方只需传入 {@link MessageChannel} 和 {@link AgentExecutorConfig} 即可创建
  * {@link AgentExecutor}，无需感知其内部依赖。
  * <p>
- * 工厂自身为 Spring 单例，持有 {@link ChatRunner}、{@link ChatMemoryRepairer}、
+ * 工厂自身为 Spring 单例，持有 {@link ChatRunner}、{@link SessionToolCallCompensator}、
  * {@link AiConversationService}、{@link SensitiveToolRegistry}、
  * {@link SensitiveToolCallRecordService} 五个无状态协作 Bean。
  */
@@ -21,7 +21,7 @@ import lombok.RequiredArgsConstructor;
 public class AgentExecutorFactory {
 
     private final ChatRunner chatRunner;
-    private final ChatMemoryRepairer compensator;
+    private final SessionToolCallCompensator compensator;
     private final AiConversationService aiConversationService;
     private final SensitiveToolRegistry sensitiveToolRegistry;
     private final SensitiveToolCallRecordService recordService;

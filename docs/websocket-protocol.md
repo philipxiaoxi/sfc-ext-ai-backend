@@ -4,9 +4,11 @@
 
 AI 聊天功能通过 WebSocket 连接与后端实时通信。
 
-- **端点**: `ws://<host>/api/ai/wschat`
+- **服务内端点（直连/联调）**: `ws://<服务地址>:8091/api/ai/wschat`
+- **经网关端点（前端/浏览器）**: `ws://<网关地址>/api/service/sfc-ai-service/ai/wschat`
+  （`sfc-gateway` 服务发现动态路由 `/api/service/{serviceId}/**` 经 `RewritePath` 还原为 `/api/ai/wschat`）
 - **消息格式**: 纯文本 JSON
-- **序列化**: 使用 `com.xiaotao.saltedfishcloud.utils.MapperHolder`（Jackson ObjectMapper）
+- **序列化**: 使用 `com.sfc.common.utils.SfcMapperHolder`（Jackson ObjectMapper）
 
 所有消息使用 UTF-8 编码。
 
@@ -14,7 +16,14 @@ AI 聊天功能通过 WebSocket 连接与后端实时通信。
 
 ## 连接鉴权
 
-WebSocket 握手时复用已有的 HTTP Session 认证信息（Spring Security）。连接建立后可通过 `WebSocketSession.getPrincipal()` 获取当前用户。
+前端经网关连接时使用上面的网关端点；`sfc-gateway` 先解析凭证（`Token` 请求头、查询参数 `Token` 或 `token` Cookie；
+WebSocket 前端使用查询参数），再注入 `X-Sfc-Uid` 信任头：有效用户注入其 uid，无凭证/凭证无效注入 `0`（匿名）。
+本服务只信任网关注入的头，不自行解析 JWT。
+
+服务在握手时由 `SfcUidHandshakeInterceptor` 把 `X-Sfc-Uid` 快照到会话属性；`WebSocketSession.getPrincipal()`
+**不是**身份来源。`X-Sfc-Uid` 缺失或为 `0` 均按未登录（uid=`null`）处理：匿名连接仍可握手、`START_SESSION`、
+对公共模型 `CHAT` 并生成标题（见“约束规则”#8/#9）。直连服务内端点的内网联调可自行提供 `X-Sfc-Uid`；
+生产只允许经网关访问，客户端不要自行伪造该头。
 
 ---
 
@@ -84,7 +93,7 @@ WebSocket 握手时复用已有的 HTTP Session 认证信息（Spring Security�
 > - **工具失败**：`TOOL_CALL_END(status=ERROR)` → 后续可接 `TEXT` → `DONE "已完成"`
 > - **用户中断**：`TOOL_CALL_END(status=CANCELLED)` × N → `DONE "已停止"`
 >
-> 客户端在收到 `DONE "已停止"` 后，不应再期望收到与本次响应相关的任何消息。如因竞态收到少量残留消息，客户端可忽略 `DONE` 之后到达的残余消息。中断时未完成的流式回复不会保存到对话记忆（ChatMemory）；若中断前 LLM 已发起工具调用，该次调用请求会保留在记忆中，且服务端会为每个未完成的工具调用补写一条"工具调用已被用户中断"的占位结果，以保证后续对话的上下文完整性。
+> 客户端在收到 `DONE "已停止"` 后，不应再期望收到与本次响应相关的任何消息。如因竞态收到少量残留消息，客户端可忽略 `DONE` 之后到达的残余消息。中断时未完成的流式回复不会保存到对话记忆；会话记忆现已改为 Spring AI Session（`AI_SESSION_EVENT` 事件日志），不再使用旧 `ai_chat_memory`。若中断前 LLM 已发起工具调用，该次调用请求会保留在会话日志中，且服务端会在取消/断连后立即通过 `SessionToolCallCompensator` 为每个未完成的工具调用补写一条内容为“工具调用已被用户中断”的占位工具结果（与旧行为一致）；极端竞态下若即时补偿失败，下一轮开始时会由 `SessionTurnAdvisor` 自动补写英文 `No result was recorded for this tool call.` 兜底，保证后续对话的工具调用序列完整。
 
 ### 服务端消息类型（`LlmMessageType`）
 
@@ -559,10 +568,12 @@ WebSocket 握手时复用已有的 HTTP Session 认证信息（Spring Security�
 1. **START_SESSION**：每条 WebSocket 连接的第一条消息必须为 `START_SESSION` 类型，且整个连接生命周期内仅允许发送一次。
 2. **会话 ID**：`START_SESSION` 的 `data` 中可传入 `sessionId` 字符串指定会话 ID，不传则由服务端生成 UUID。服务端通过 `SESSION_ACK` 消息返回最终确定的会话 ID。
 3. **消息顺序**：`START_SESSION` 完成前拒绝所有其他消息类型。
-4. **模型权限**：`CHAT` 消息中指定的模型，其 `uid` 必须为 0（公共模型）或等于当前用户 ID，否则返回 `ERROR`。
-5. **标题生成**：对于全新的对话（`conversationId` 未在数据库中记录），首次 `CHAT` 消息时会异步生成标题。标题生成失败不影响正常对话流程。标题通过 `TITLE_UPDATE` 消息推送，客户端应在收到后更新对话列表的标题显示。
+4. **模型权限**：`CHAT` 消息中指定的模型，其 `uid` 必须为 0/null（公共模型）或等于当前用户 ID，否则返回 `ERROR`；匿名连接只能使用公共模型。
+5. **会话目录与标题生成**：`START_SESSION` 时若 `conversationId` 尚无会话目录（`ai_conversation`）记录，服务端会先创建默认标题“新对话”的目录记录；这类新会话（包括匿名连接创建、`uid=NULL` 的目录）在首次 `CHAT` 时会异步生成标题并更新该目录记录，成功后通过 `TITLE_UPDATE` 消息推送。标题生成失败/被停止不影响正常对话与目录可见性（保持“新对话”）。重连已存在的会话不再生成标题。
 6. **工具注册**：`REGISTER_TOOL` 应在 `CHAT` 之前发送，`CHAT` 发送后注册的工具不会影响当前正在进行的 LLM 调用，但会影响下一次 `CHAT` 创建的 ChatClient。注册成功后服务端返回 `REGISTER_TOOL_ACK` 消息，`data` 为工具名称字符串。
 7. **TOOL_CALL_REQ / TOOL_ACK**：当 LLM 调用动态注册的工具时，服务端会发送 `TOOL_CALL_REQ` 并阻塞等待客户端返回 `TOOL_ACK`。客户端应在接收到 `TOOL_CALL_REQ` 后尽快执行对应操作并回复 `TOOL_ACK`，否则将阻塞 LLM 响应（超时 60 秒后抛出异常）。
+8. **会话归属（WS 仅 owner）**：`START_SESSION` 对已存在的会话目录校验归属——owner 非空时只允许当前连接 uid 相等的**本人**；owner 为空（匿名会话）时只允许**匿名连接**；**管理员不能通过 WS 进入他人会话**。无权时返回 `ERROR`（message 形如 `处理消息时发生错误: 权限不足`），不创建、不返回 `SESSION_ACK`。REST 历史接口（服务内 `/api/ai/conversation/messages`）口径不同：owner 非空时本人或管理员可读；owner 为空时匿名请求或管理员可读，其他已登录用户返回 403 权限不足。
+9. **匿名会话**：无有效凭证（网关注入 `X-Sfc-Uid: 0`，或直连时缺省该头）按匿名（uid=`null`）处理。匿名 `START_SESSION` 仍会创建 `ai_conversation` 行（`uid=NULL`、`title="新对话"`、`updateAt=now`）并返回 `SESSION_ACK`；匿名可正常 `CHAT` 公共模型（模型 `uid` 为 0/null）并生成/更新标题（uid 传 null）；匿名读取（空）历史返回 200。匿名会话的 `AI_SESSION.metadata` 无 `principalName`、`AI_SESSION_INDEX` 无对应行，也不出现在按 uid 查询的会话列表中（只能凭已知 `conversationId` 重连）。
 
 ### 错误码
 
@@ -588,6 +599,7 @@ WebSocket 握手时复用已有的 HTTP Session 认证信息（Spring Security�
 | CHAT 缺少参数 | `CHAT 消息缺少 modelId 或 content` |
 | 模型不存在 | `模型不存在` |
 | 无权访问模型 | `无权访问该模型` |
+| START_SESSION 进入无权访问的已有会话 | `处理消息时发生错误: 权限不足` |
 | 未知消息类型 | `未知消息类型: xxx` |
 | APPROVE 时找不到对应待批准的工具 | `未找到待批准的工具调用: xxx` |
 

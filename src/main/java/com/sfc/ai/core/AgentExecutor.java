@@ -2,7 +2,7 @@ package com.sfc.ai.core;
 
 import com.sfc.ai.constant.LlmMessageType;
 import com.sfc.ai.core.channel.MessageChannel;
-import com.sfc.ai.core.memory.ChatMemoryRepairer;
+import com.sfc.ai.core.session.SessionToolCallCompensator;
 import com.sfc.ai.core.tool.PendingApproval;
 import com.sfc.ai.core.tool.RegisteredTool;
 import com.sfc.ai.core.tool.SensitiveToolRegistry;
@@ -16,9 +16,12 @@ import com.sfc.ai.model.chat.payload.SwitchModePayload;
 import com.sfc.ai.model.chat.payload.TextPayload;
 import com.sfc.ai.model.chat.payload.ToolCallAckPayload;
 import com.sfc.ai.model.chat.message.UserRequest;
+import com.sfc.ai.model.po.AiConversation;
 import com.sfc.ai.service.AiConversationService;
 import com.sfc.ai.service.SensitiveToolCallRecordService;
+import com.sfc.common.constant.SfcCommonError;
 import com.sfc.common.exception.SfcJsonException;
+import com.sfc.common.model.UserPrincipal;
 import com.sfc.common.utils.SfcMapperHolder;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.ToolCallback;
@@ -27,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -36,7 +40,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>
  * 仅承担消息路由 / 会话生命周期 / 工具调用协作 / 资源释放。LLM 解析、ChatClient
  * 构造、流式订阅主体逻辑委托给 {@link ChatRunner}；记忆补偿委托给
- * {@link ChatMemoryRepairer}；首聊标题生成按 {@link AgentExecutorConfig#isAutoGenerateTitle()}
+ * {@link SessionToolCallCompensator}；首聊标题生成按 {@link AgentExecutorConfig#isAutoGenerateTitle()}
  * 透传至 {@link ConversationTitleGenerator}。
  * <p>
  * 持有 {@link MessageChannel} 引用用于消息收发，内部管理 {@link SessionContext}
@@ -53,10 +57,10 @@ public class AgentExecutor {
     /** CHAT 请求执行器（无状态 Spring 服务） */
     private final ChatRunner chatRunner;
 
-    /** 记忆补偿修复器（无状态 Spring 服务） */
-    private final ChatMemoryRepairer compensator;
+    /** 会话悬空工具调用补偿器（无状态 Spring 服务，基于 Spring AI Session API） */
+    private final SessionToolCallCompensator compensator;
 
-    /** 会话持久化服务，用于 START_SESSION 时判断会话是否已存在 */
+    /** 会话目录服务，用于 START_SESSION 时校验 owner、确保目录记录存在 */
     private final AiConversationService aiConversationService;
 
     /** Agent 执行器配置 */
@@ -85,15 +89,15 @@ public class AgentExecutor {
      *
      * @param channel               下行消息通道
      * @param chatRunner            CHAT 请求执行器
-     * @param compensator            记忆补偿修复器
-     * @param aiConversationService 会话持久化服务
+     * @param compensator            会话悬空工具调用补偿器
+     * @param aiConversationService 会话目录服务
      * @param config                Agent 执行器配置
      * @param sensitiveToolRegistry 敏感工具注册表
      * @param recordService         敏感工具调用记录服务
      */
     public AgentExecutor(MessageChannel channel,
                           ChatRunner chatRunner,
-                          ChatMemoryRepairer compensator,
+                          SessionToolCallCompensator compensator,
                           AiConversationService aiConversationService,
                           AgentExecutorConfig config,
                           SensitiveToolRegistry sensitiveToolRegistry,
@@ -127,12 +131,37 @@ public class AgentExecutor {
             return;
         }
         log.debug("关闭 Agent 执行器");
-        cancelPendingApprovals("执行器已关闭");
-        toolExecutionManager.cancelAll("执行器已关闭，中断了工具调用", channel);
-        toolExecutionManager.shutdown();
-        sessionContext.dispose();
-        compensateDanglingToolCalls();
-        sessionContext.clearSession();
+        // 先取消响应流订阅，再解除工具/审批阻塞：避免工具被取消后 ToolCallingAdvisor 的下一轮
+        // 抢先把“取消异常”写成工具结果，从而让补偿器失去写入中文占位的机会。
+        try {
+            sessionContext.dispose();
+        } catch (Exception e) {
+            log.warn("关闭时释放会话资源失败，继续执行清理与补偿", e);
+        }
+        try {
+            cancelPendingApprovals("执行器已关闭");
+        } catch (Exception e) {
+            log.warn("关闭时取消待批准工具调用失败，继续取消工具调用", e);
+        }
+        try {
+            toolExecutionManager.cancelAll("执行器已关闭，中断了工具调用", channel);
+        } catch (Exception e) {
+            // 连接已断开时取消通知可能发送失败，不能阻断后面的会话记忆补偿
+            log.warn("关闭时取消工具调用失败，继续执行会话记忆补偿", e);
+        } finally {
+            try {
+                toolExecutionManager.shutdown();
+            } catch (Exception e) {
+                log.warn("关闭工具执行器失败", e);
+            }
+            try {
+                compensateDanglingToolCalls();
+            } catch (Exception e) {
+                log.warn("关闭时会话记忆补偿失败", e);
+            } finally {
+                sessionContext.clearSession();
+            }
+        }
     }
 
     /**
@@ -171,9 +200,15 @@ public class AgentExecutor {
     }
 
     /**
-     * 处理 START_SESSION 请求：解析会话 ID（缺失则生成 UUID），通过
-     * {@link AiConversationService#existsByConversationId(String)} 判断是否新会话，
-     * 在 {@link SessionContext} 中开启会话并下发 {@link LlmMessageType#SESSION_ACK}。
+     * 处理 START_SESSION 请求：解析会话 ID（缺失则生成 UUID），查询会话目录 {@link AiConversation}：
+     * <ul>
+     *   <li>目录记录已存在：校验当前连接是否为会话 owner（WS 仅 owner：本人；匿名会话仅匿名连接），
+     *       无权时抛出 {@link SfcJsonException}，不创建记录也不下发 ACK；</li>
+     *   <li>目录记录不存在：以默认标题“新对话”创建目录记录（uid 取当前连接用户，updateAt 取当前时间），
+     *       并标记为新会话以触发首次标题生成；</li>
+     * </ul>
+     * 校验/创建通过后在 {@link SessionContext} 中开启会话并下发 {@link LlmMessageType#SESSION_ACK}。
+     * 消息记忆本身仍由 Spring AI Session 在首次 CHAT 时按需创建（带 owner 等 metadata）。
      *
      * @param request 包含 {@link StartSessionPayload} 的用户请求
      */
@@ -185,10 +220,41 @@ public class AgentExecutor {
             sessionId = UUID.randomUUID().toString();
         }
 
-        boolean isNew = !aiConversationService.existsByConversationId(sessionId);
-        sessionContext.startSession(sessionId, channel.getUser(), isNew);
+        UserPrincipal user = channel.getUser();
+        AiConversation conversation = aiConversationService.findByConversationId(sessionId);
+        boolean isNew = conversation == null;
+        if (isNew) {
+            // 新建目录记录：默认标题“新对话”、uid 取 channel.getUser()、updateAt 置当前时间
+            conversation = aiConversationService.ensureConversation(sessionId,
+                    user == null ? null : user.getId());
+        }
+        validateConversationOwner(conversation, user);
+        sessionContext.startSession(sessionId, user, isNew);
         cancelPendingApprovals("会话已切换");
         channel.send(LlmMessageType.SESSION_ACK, new SessionAckPayload(sessionId));
+    }
+
+    /**
+     * 校验当前 WebSocket 连接是否有权进入指定会话目录。
+     * <p>
+     * <b>WS 仅 owner 口径：</b>owner 非空时只允许其本人（当前连接 uid 相等）；owner 为空
+     * （匿名创建的目录记录）时只允许匿名连接（当前 uid 为 null）。管理员可通过既有 REST 历史接口
+     * {@code /api/ai/conversation/messages} 读取他人会话（该接口管理员权限不变），但 WebSocket
+     * 入口不做 admin 放行——WS 消息线程无法可靠取得 admin 标记，且不据此放行会话写入。
+     * 无权时抛出 {@link SfcJsonException}（错误码 {@link SfcCommonError#SYSTEM_FORBIDDEN}）。
+     *
+     * @param conversation 已存在的会话目录记录
+     * @param user         当前 WebSocket 连接的用户；匿名时为 null
+     * @throws SfcJsonException 当前用户无权访问该会话时抛出
+     */
+    private void validateConversationOwner(AiConversation conversation, UserPrincipal user) {
+        Long ownerUid = conversation.getUid();
+        Long currentUid = user == null ? null : user.getId();
+        // WS 仅 owner：两者都为 null（匿名目录 + 匿名连接）或 uid 相等才放行
+        boolean allowed = Objects.equals(ownerUid, currentUid);
+        if (!allowed) {
+            throw new SfcJsonException(SfcCommonError.SYSTEM_FORBIDDEN);
+        }
     }
 
     /**
@@ -260,18 +326,34 @@ public class AgentExecutor {
      * 依次：
      * <ol>
      *   <li>通过 {@link SessionContext#stop()} 标记停止状态</li>
+     *   <li>通过 {@link SessionContext#dispose()} 释放响应流与异步任务（先断开订阅，阻止工具取消后的
+     *       错误结果被下一轮工具循环写入会话日志）</li>
      *   <li>通过 {@link ToolExecutionManager#cancelAll(String, MessageChannel)} 取消所有进行中的工具调用</li>
-     *   <li>通过 {@link SessionContext#dispose()} 释放响应流与异步任务</li>
-     *   <li>通过 {@link #compensateDanglingToolCalls()} 修复对话记忆中悬空的工具调用记录</li>
+     *   <li>通过 {@link #compensateDanglingToolCalls()} 为会话日志中悬空的工具调用写入中文补偿结果</li>
      *   <li>通过 {@link SessionContext#trySendDone()} 去重发送一次 {@link LlmMessageType#DONE} "已停止"</li>
      * </ol>
      */
     private void handleStop() {
         sessionContext.stop();
-        cancelPendingApprovals("用户中断了工具调用");
-        toolExecutionManager.cancelAll("用户中断了工具调用", channel);
-        sessionContext.dispose();
-        compensateDanglingToolCalls();
+        // 先取消响应流订阅，再解除工具/审批阻塞：避免工具被取消后 ToolCallingAdvisor 的下一轮
+        // 抢先把“取消异常”写成工具结果，从而让补偿器失去写入中文占位的机会。
+        try {
+            sessionContext.dispose();
+        } catch (Exception e) {
+            log.warn("停止时释放会话资源失败，继续取消工具调用与补偿", e);
+        }
+        try {
+            cancelPendingApprovals("用户中断了工具调用");
+        } catch (Exception e) {
+            log.warn("停止时取消待批准工具调用失败，继续取消工具调用", e);
+        }
+        try {
+            toolExecutionManager.cancelAll("用户中断了工具调用", channel);
+        } catch (Exception e) {
+            log.warn("停止时取消工具调用失败，继续执行会话记忆补偿", e);
+        } finally {
+            compensateDanglingToolCalls();
+        }
 
         if (sessionContext.trySendDone()) {
             DonePayload donePayload = new DonePayload();
@@ -350,8 +432,9 @@ public class AgentExecutor {
     }
 
     /**
-     * 补偿修复对话记忆中悬空的工具调用记录。委托给 {@link ChatMemoryRepairer#compensate(String)}。
-     * 会话不存在时无操作。
+     * 补偿会话日志中悬空的工具调用记录。委托给
+     * {@link SessionToolCallCompensator#compensate(String)}（基于 Spring AI Session）。
+     * 会话不存在或无悬空调用时无操作。
      */
     private void compensateDanglingToolCalls() {
         if (!sessionContext.hasSession()) {

@@ -12,7 +12,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
-import java.io.IOException;
 import java.security.Principal;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
@@ -61,7 +60,14 @@ public class WebSocketMessageChannel implements MessageChannel {
         response.setType(type);
         response.setData(data);
         queue.add(new TextMessage(SfcMapperHolder.toJsonNoEx(response)));
-        tryDrain();
+        try {
+            tryDrain();
+        } catch (RuntimeException e) {
+            // 发送是尽力而为：连接已关闭等异常不得冒泡到 AgentExecutor.close()/cancelAll，
+            // 否则会阻断后续的会话记忆补偿。丢弃待发消息即可。
+            log.warn("WebSocket 消息发送失败，已丢弃待发送消息: {}", e.getMessage());
+            queue.clear();
+        }
     }
 
     @Override
@@ -92,7 +98,7 @@ public class WebSocketMessageChannel implements MessageChannel {
         }
         try {
             session.close();
-        } catch (IOException e) {
+        } catch (Exception e) {
             log.warn("关闭 WebSocket 会话失败", e);
         }
     }
@@ -144,10 +150,20 @@ public class WebSocketMessageChannel implements MessageChannel {
             while (true) {
                 TextMessage msg = queue.poll();
                 if (msg == null) break;
+                if (!session.isOpen()) {
+                    // 连接已关闭（如对端 terminate）：丢弃剩余待发消息，避免 sendMessage 抛
+                    // IllegalStateException 污染关闭流程。
+                    queue.clear();
+                    log.debug("WebSocket 会话已关闭，丢弃待发送消息");
+                    break;
+                }
                 try {
                     session.sendMessage(msg);
-                } catch (IOException e) {
-                    log.error("WebSocket 消息发送失败", e);
+                } catch (Exception e) {
+                    // 连接断开时 Tomcat 可能抛 IllegalStateException（而非 IOException），
+                    // 同样按发送失败处理：丢弃剩余消息，不向调用方抛出。
+                    log.warn("WebSocket 消息发送失败，丢弃剩余待发消息: {}", e.getMessage());
+                    queue.clear();
                     break;
                 }
             }

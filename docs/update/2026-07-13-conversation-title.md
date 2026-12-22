@@ -11,7 +11,7 @@
 
 ### 触发时机
 
-新对话（即服务端数据库中不存在该 `conversationId` 的记录）的首条 `CHAT` 消息发送后，服务端异步调用 LLM 生成标题，通过 `TITLE_UPDATE` 消息推送。
+新会话（`START_SESSION` 时 `ai_conversation` 中不存在该 `conversationId`，服务端已创建默认标题“新对话”的目录记录）在首条 `CHAT` 消息发送后，服务端异步调用 LLM 生成标题，通过 `TITLE_UPDATE` 消息推送。
 
 ### 消息格式
 
@@ -27,7 +27,7 @@
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `title` | `String` | LLM 自动生成的标题（≤20 字），生成失败时默认值为 "新对话" |
+| `title` | `String` | LLM 自动生成的标题（≤20 字）；生成失败或被停止时保持默认标题 "新对话" |
 | `conversationId` | `String` | 对应 SESSION_ACK 返回的会话 ID，用于客户端关联到正确的对话 |
 
 ### 时序说明
@@ -49,9 +49,10 @@
 
 ### 判断新/旧对话的逻辑
 
-- 客户端发送 `START_SESSION` 时若传入 `sessionId`，服务端通过 `AiConversationRepo.existsByConversationId(sessionId)` 判断是否为新对话
-- 若 `sessionId` 已存在 → 视为重连旧对话，不生成标题
-- 若 `sessionId` 不存在（或由服务端生成 UUID） → 视为新对话，下次 `CHAT` 时生成标题
+- 客户端发送 `START_SESSION` 时若传入 `sessionId`，服务端在 `ai_conversation` 目录中查找该 `conversationId` 判断是否为新对话
+- 若目录记录已存在 → 视为重连旧对话，按 **WS 仅 owner** 校验归属（owner 非空仅本人，匿名目录仅匿名连接；管理员不能经 WS 进入他人会话），不生成标题
+- 若目录记录不存在（或由服务端生成 UUID） → 视为新对话，`START_SESSION` 时即创建默认标题“新对话”的目录记录（匿名连接创建时 `uid=NULL`），下次 `CHAT` 时生成标题；匿名新会话同样生成/更新标题
+- 会话目录在 `START_SESSION` 时就已存在，因此标题生成失败/被停止/关闭自动标题时，已登录用户的对话仍出现在列表中且可重连；匿名会话不在按 uid 的列表中，但可凭 `conversationId` 重连。重连后不会再补生成标题
 
 ---
 

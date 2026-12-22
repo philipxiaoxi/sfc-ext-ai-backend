@@ -299,7 +299,13 @@ public class ToolExecutionManager {
                 if (exec != null) {
                     exec.future().cancel(true);
                 }
-                sendCancelled(toolCallId, toolName, reason, channel);
+                try {
+                    sendCancelled(toolCallId, toolName, reason, channel);
+                } catch (Exception e) {
+                    // 取消通知发送失败（连接已关闭等）不能中断其余工具调用的取消，
+                    // 也不能阻断 AgentExecutor.close() 中的会话记忆补偿。
+                    log.warn("发送工具调用取消通知失败 id: {} name: {}", toolCallId, toolName, e);
+                }
             }
         });
         runningToolCalls.clear();

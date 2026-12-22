@@ -10,11 +10,13 @@
 
 ```python
 # Python: 按顺序写，每一步都在眼前
-memory = ChatMemory()
-history = memory.load(session_id)
-prompt = build_prompt(history, user_msg)
+session_id = ws.session_id
+active_history = load_active_view(session_id)       # 最近若干轮（压缩后的上下文）
+prompt = build_prompt(system_msg, active_history, user_msg)
 reply = await llm.chat(prompt)
-memory.save(session_id, user_msg, reply)
+append_event(session_id, user_msg)
+append_event(session_id, reply)
+maybe_compact(session_id, max_turns=20, keep_turns=10)
 ```
 
 代码就是执行流程，直来直去。
@@ -23,17 +25,21 @@ memory.save(session_id, user_msg, reply)
 
 ```java
 // Java: 先搭积木，框架帮你串联
-ChatMemory chatMemory = MessageWindowChatMemory.builder()
-    .chatMemoryRepository(new InMemoryChatMemoryRepository())
-    .build();
+List<Advisor> sessionAdvisors = SessionAdvisors.builder(sessionService)
+        .compaction(new TurnCountTrigger(20),
+                WindowCompactionStrategy.builder().lastTurns(10).build())
+        .asyncCompaction(true)
+        .build();
 
 ChatClient chatClient = ChatClient.builder(chatModel)
-    .defaultAdvisors(new MessageChatMemoryAdvisor(chatMemory))
-    .build();
+        .defaultAdvisors(toolCallingAdvisor, sessionAdvisors..., messageConvertAdvisor)
+        .build();
 
 // 实际调用只有一行，中间件自动生效
 chatClient.prompt().user(content).stream().chatResponse();
 ```
+
+> 实际装配见 `core/ChatClientService.java`：`SessionTurnAdvisor` / `SessionMemoryAdvisor` 由 `SessionAdvisors` 提供，`ToolCallingAdvisor` 与 `MessageConvertAdvisor` 由项目显式注册。对话记忆存在 PostgreSQL 的 Spring AI Session 事件日志中，不再使用自研 `ChatMemory`。
 
 **复杂感来自：** 用 Node.js 写 10 行代码能跑通的事，Java 要写 30 行——因为 Java 不是给你写"一次性脚本"的，它在搭一个**可维护、可扩展的工程体系**。
 
@@ -55,9 +61,9 @@ chatClient.prompt().user(content).stream().chatResponse();
 | `builder().build()` | 把一组积木拼成成品 | 配置对象 `{ a, b, c }` |
 
 不需要记住每一块积木怎么造，只需要知道：
-1. **项目里有哪些积木**（看 `AiAutoConfiguration.java` —— 它是"积木清单"）
+1. **项目里有哪些积木**（看 `AiAutoConfiguration.java` —— 它是"积木清单"；Session 相关仓库/服务由 Spring AI starter 自动配置，不在该清单里）
 2. **积木之间怎么插**（看构造函数参数）
-3. **按哪个按钮触发**（看 handler 里的 `chatClient.prompt()`）
+3. **按哪个按钮触发**（看 `AgentExecutor` / `ChatRunner` 里的 `chatClient.prompt()`）
 
 ---
 
@@ -69,27 +75,30 @@ chatClient.prompt().user(content).stream().chatResponse();
 │                                                 │
 │  翻这个文件 = 看项目的 IoC 容器里注册了什么       │
 │  比看 20 个 service 文件快得多                   │
+│  （SessionService / SessionRepository 由        │
+│   spring-ai-starter-model-session-jdbc 自动配置）│
 └──────────────────────┬──────────────────────────┘
                        │
 ┌──────────────────────▼──────────────────────────┐
 │  2️⃣ 积木拼接 → 看构造函数的参数                  │
 │                                                 │
-│  比如 ChatClientService 构造要 memoryRepo，      │
-│  说明它依赖 InMemoryChatMemoryRepository         │
-│  改一条链路就知道从哪里下手                       │
+│  比如 ChatClientService 构造要 SessionService，  │
+│  说明对话记忆由 Spring AI Session（JDBC + PG）   │
+│  负责；改压缩策略去 ChatClientService 的         │
+│  SessionAdvisors builder 链                      │
 └──────────────────────┬──────────────────────────┘
                        │
 ┌──────────────────────▼──────────────────────────┐
-│  3️⃣ 业务入口 → AiChatSocketHandler              │
+│  3️⃣ 业务入口 → AiChatWebSocketHandler           │
 │                                                 │
 │  所有业务逻辑的"触发点"都在这里                   │
-│  看 handleTextMessage → 分派到 handleChat        │
-│  → 调 ChatClientService → 调 ChatClient          │
-│  → 中间件自动处理上下文                            │
+│  连接建立 → AgentExecutor → CHAT → ChatRunner    │
+│  → ChatClientService → ChatClient               │
+│  → Advisor 中间件自动处理上下文                   │
 └─────────────────────────────────────────────────┘
 ```
 
-不需要从头读到尾。想改上下文窗口大小？直接去 `ChatClientService` 改 builder 链。想加清理逻辑？去 `AiChatSocketHandler.afterConnectionClosed`。知道积木在哪，改一把螺丝刀的事。
+不需要从头读到尾。想改上下文压缩的触发条件/保留轮数？直接去 `ChatClientService` 改 `SessionAdvisors` 的 compaction builder 链。想改会话标题/目录？看 `AgentExecutor`、`ConversationTitleGenerator` 与 `AiConversationService`。想了解消息怎么变成 `AI_SESSION_EVENT`、历史怎么重建，见 [`chat-context-mechanism.md`](chat-context-mechanism.md)。知道积木在哪，改一把螺丝刀的事。
 
 ---
 

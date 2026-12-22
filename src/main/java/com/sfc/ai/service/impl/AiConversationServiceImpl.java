@@ -1,36 +1,47 @@
 package com.sfc.ai.service.impl;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.sfc.ai.model.po.AiChatMemory;
 import com.sfc.ai.model.po.AiConversation;
 import com.sfc.ai.model.vo.ConversationHistoryVo;
 import com.sfc.ai.model.vo.HistoryMessageVo;
 import com.sfc.ai.repo.AiConversationRepo;
-import com.sfc.ai.service.AiChatMemoryService;
 import com.sfc.ai.service.AiConversationService;
-import com.sfc.common.exception.SfcJsonException;
 import com.sfc.cloud.data.service.SfcCrudServiceImpl;
+import com.sfc.common.exception.SfcJsonException;
 import com.sfc.common.utils.SfcMapperHolder;
 import com.sfc.common.utils.SfcStringUtils;
 import org.springframework.ai.chat.messages.AssistantMessage;
-import org.springframework.ai.chat.messages.MessageType;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.part.ReasoningPart;
+import org.springframework.ai.session.EventFilter;
+import org.springframework.ai.session.EventType;
+import org.springframework.ai.session.SessionEvent;
+import org.springframework.ai.session.SessionService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
 
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * AI 对话记录服务实现。
+ * <p>
+ * 会话目录（标题、uid、updateAt）由 {@link AiConversation} 维护；消息记忆通过
+ * {@link SessionService} 读取 Spring AI Session 事件日志重建，不再使用旧 JPA 记忆链路。
  */
 public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation, AiConversationRepo> implements AiConversationService {
 
+    /** Spring AI 会话服务，用于读取事件日志并重建历史消息。 */
     @Autowired
-    private AiChatMemoryService aiChatMemoryService;
+    private SessionService sessionService;
 
+    /** 会话目录 JPA 仓库。 */
     @Autowired
     private AiConversationRepo aiConversationRepo;
 
@@ -40,13 +51,37 @@ public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation
     }
 
     @Override
-    public boolean existsByConversationId(String conversationId) {
-        return repository.existsByConversationId(conversationId);
+    public AiConversation findByConversationId(String conversationId) {
+        return aiConversationRepo.findByConversationId(conversationId).orElse(null);
     }
 
     @Override
-    public AiConversation findByConversationId(String conversationId) {
-        return aiConversationRepo.findByConversationId(conversationId).orElse(null);
+    public AiConversation ensureConversation(String conversationId, Long uid) {
+        AiConversation existing = findByConversationId(conversationId);
+        if (existing != null) {
+            return existing;
+        }
+        AiConversation conversation = new AiConversation();
+        conversation.setConversationId(conversationId);
+        conversation.setTitle(DEFAULT_TITLE);
+        conversation.setUid(uid);
+        // 显式写入 updateAt，避免列表按 updateAt DESC 排序时出现 null
+        conversation.setUpdateAt(new Date());
+        try {
+            return aiConversationRepo.saveAndFlush(conversation);
+        } catch (DataIntegrityViolationException e) {
+            // 并发创建同一会话：唯一索引冲突后回读已提交的记录
+            AiConversation concurrent = findByConversationId(conversationId);
+            if (concurrent != null) {
+                return concurrent;
+            }
+            throw e;
+        }
+    }
+
+    @Override
+    public boolean updateTitle(String conversationId, String title) {
+        return aiConversationRepo.updateTitleByConversationId(conversationId, title) > 0;
     }
 
     @Override
@@ -59,71 +94,83 @@ public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation
         AiConversation conversation = aiConversationRepo.findByConversationId(conversationId)
                 .orElseThrow(() -> new SfcJsonException("会话不存在"));
 
-        List<AiChatMemory> memories = aiChatMemoryService.findByConversationIdOrderById(conversationId);
+        // 读取全量原始消息事件：仅 MESSAGE、排除压缩摘要的 synthetic 事件，不限制为 active view，
+        // 这样压缩覆盖的历史消息仍可完整展示。
+        List<SessionEvent> events = sessionService.getEvents(conversationId,
+                EventFilter.builder()
+                        .eventTypes(Set.of(EventType.MESSAGE))
+                        .excludeSynthetic(true)
+                        .build());
 
         ConversationHistoryVo vo = new ConversationHistoryVo();
         vo.setConversationId(conversationId);
         vo.setTitle(conversation.getTitle());
-        vo.setMessages(flattenMessages(memories));
+        vo.setMessages(flattenMessages(events));
         return vo;
     }
 
     /**
-     * 将持久化的聊天记忆实体列表扁平化为前端可渲染的消息列表。
+     * 将 Spring AI Session 的原始消息事件列表扁平化为前端可渲染的消息列表。
      * <p>
      * 处理以下消息类型：
      * <ul>
-     *   <li>{@link MessageType#USER} — 直接转为用户消息</li>
-     *   <li>{@link MessageType#ASSISTANT} — 提取工具调用条目、AI 文本/思考内容</li>
-     *   <li>{@link MessageType#TOOL} — 匹配并更新对应工具条目的执行结果</li>
+     *   <li>{@code USER} — 直接转为用户消息</li>
+     *   <li>{@code ASSISTANT} — 有正文或 reasoning 时输出 AI 消息（reasoning 取原生
+     *       {@code ReasoningPart} 文本拼接），再为每个 {@code ToolCall} 输出 pending 工具条目</li>
+     *   <li>{@code TOOL} — 按 toolCallId 匹配并回填对应工具条目的执行结果（保持旧
+     *       {@code toJson(responseData)} 带引号约定）并置为 done</li>
+     *   <li>{@code SYSTEM} — 忽略（系统提示词不进入会话日志）</li>
      * </ul>
      *
-     * @param memories 按 ID 升序排列的聊天记忆实体列表
+     * @param events 按日志顺序（seq 升序）排列的消息事件列表
      * @return 扁平化的历史消息 VO 列表
      */
-    private List<HistoryMessageVo> flattenMessages(List<AiChatMemory> memories) {
+    private List<HistoryMessageVo> flattenMessages(List<SessionEvent> events) {
         List<HistoryMessageVo> result = new ArrayList<>();
         Map<String, HistoryMessageVo> pendingTools = new HashMap<>();
 
-        for (AiChatMemory mem : memories) {
-            switch (mem.getMessageType()) {
-                case USER ->
-                    result.add(HistoryMessageVo.user(mem.getContent()));
+        for (SessionEvent event : events) {
+            if (!event.hasMessage()) {
+                continue;
+            }
+            Message message = event.getMessage();
+            switch (message.getMessageType()) {
+                case USER -> result.add(HistoryMessageVo.user(message.getText()));
 
                 case ASSISTANT -> {
-                    // 1) 先输出 AI 正文与思考内容
-                    if (SfcStringUtils.hasText(mem.getContent()) || SfcStringUtils.hasText(mem.getReasoningContent())) {
-                        result.add(HistoryMessageVo.ai(mem.getContent(), mem.getReasoningContent()));
+                    AssistantMessage assistant = (AssistantMessage) message;
+                    // 1) 先输出 AI 正文与思考内容（reasoning 来自 Spring AI 原生 ReasoningPart）
+                    String reasoning = assistant.getReasoning().stream()
+                            .map(ReasoningPart::text)
+                            .filter(Objects::nonNull)
+                            .collect(Collectors.joining());
+                    if (SfcStringUtils.hasText(assistant.getText()) || SfcStringUtils.hasText(reasoning)) {
+                        result.add(HistoryMessageVo.ai(assistant.getText(), reasoning));
                     }
 
                     // 2) 再输出工具调用条目
-                    if (SfcStringUtils.hasText(mem.getToolCallData())) {
-                        List<AssistantMessage.ToolCall> toolCalls = parseToolCallData(mem.getToolCallData());
-                        if (toolCalls != null) {
-                            for (AssistantMessage.ToolCall tc : toolCalls) {
-                                HistoryMessageVo entry = HistoryMessageVo.tool(
-                                        tc.id(), tc.name(), tc.arguments(), "pending");
-                                pendingTools.put(tc.id(), entry);
-                                result.add(entry);
+                    for (AssistantMessage.ToolCall toolCall : assistant.getToolCalls()) {
+                        HistoryMessageVo entry = HistoryMessageVo.tool(
+                                toolCall.id(), toolCall.name(), toolCall.arguments(), "pending");
+                        pendingTools.put(toolCall.id(), entry);
+                        result.add(entry);
+                    }
+                }
+
+                case TOOL -> {
+                    if (message instanceof ToolResponseMessage toolResponseMessage) {
+                        for (ToolResponseMessage.ToolResponse response : toolResponseMessage.getResponses()) {
+                            HistoryMessageVo pending = pendingTools.get(response.id());
+                            if (pending != null) {
+                                pending.setResult(toJson(response.responseData()));
+                                pending.setStatus("done");
                             }
                         }
                     }
                 }
 
-                case TOOL -> {
-                    // 匹配并更新对应工具条目的结果
-                    if (SfcStringUtils.hasText(mem.getToolCallData())) {
-                        List<ToolResponseMessage.ToolResponse> responses = parseToolResponseData(mem.getToolCallData());
-                        if (responses != null) {
-                            for (ToolResponseMessage.ToolResponse resp : responses) {
-                                HistoryMessageVo pending = pendingTools.get(resp.id());
-                                if (pending != null) {
-                                    pending.setResult(toJson(resp.responseData()));
-                                    pending.setStatus("done");
-                                }
-                            }
-                        }
-                    }
+                case SYSTEM -> {
+                    // 系统提示词每次请求重新构造，不写入会话日志，异常情况下也忽略
                 }
             }
         }
@@ -131,22 +178,12 @@ public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation
         return result;
     }
 
-    private List<AssistantMessage.ToolCall> parseToolCallData(String json) {
-        try {
-            return SfcMapperHolder.mapper.readValue(json, new TypeReference<List<AssistantMessage.ToolCall>>() {});
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private List<ToolResponseMessage.ToolResponse> parseToolResponseData(String json) {
-        try {
-            return SfcMapperHolder.mapper.readValue(json, new TypeReference<List<ToolResponseMessage.ToolResponse>>() {});
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
+    /**
+     * 将对象序列化为 JSON 字符串（保持旧约定：工具结果以 JSON 字符串字面量形式返回前端）。
+     *
+     * @param obj 待序列化对象
+     * @return JSON 字符串；序列化失败时返回 null
+     */
     private String toJson(Object obj) {
         try {
             return SfcMapperHolder.mapper.writeValueAsString(obj);

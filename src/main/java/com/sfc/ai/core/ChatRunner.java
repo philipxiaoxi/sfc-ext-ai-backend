@@ -78,10 +78,17 @@ public class ChatRunner {
         LlmResolver.LlmContext ctx = llmResolver.resolve(
                 chatData.getModelId(), sessionContext.getUser());
 
-        // 2. 首聊标题副作用（先记录 isFirstChat，再 mark，再 fire；保留原 handleChat 顺序），并在每次收到用户消息后，更新会话的updateAt
+        // 2. 收到用户消息后立即刷新会话目录的 updateAt，使对话列表尽快按最近活跃排序；
+        //    若目录记录尚不存在（异常情况）仅告警，不阻断本次对话。
         boolean isFirstChat = sessionContext.isFirstChat();
         sessionContext.markFirstChatDone();
         String conversationId = sessionContext.getConversationId();
+        try {
+            aiConversationService.updateUpdateAt(conversationId);
+        } catch (Exception e) {
+            log.warn("更新对话记录时间失败，conversationId={}", conversationId, e);
+        }
+        // 2.1 首聊标题副作用（先记录 isFirstChat，再 mark，再 fire；保留原 handleChat 顺序）
         CompletableFuture<?> titleFuture;
         if (isFirstChat) {
             titleFuture = titleGenerator.fireIfNew(channel, sessionContext, chatData.getContent(), ctx, config.isAutoGenerateTitle());
@@ -112,9 +119,10 @@ public class ChatRunner {
                 config.isFullAuthMode(),
                 sessionContext.getConversationId());
 
-        // 5. ChatClient 构造（与原 handleChat 一致）
+        // 5. ChatClient 构造（接入 Spring AI Session 记忆；uid 用于写入 Session metadata 的 owner）
         ChatClient chatClient = chatClientService.getChatClient(
-                ctx.provider(), ctx.model(), sessionContext.getConversationId(), ctx.adapter(),
+                ctx.provider(), ctx.model(), sessionContext.getConversationId(),
+                currentUser == null ? null : currentUser.getId(), ctx.adapter(),
                 sfcToolCallingManager,
                 builder -> builder.defaultTools(allTools.toArray()));
 

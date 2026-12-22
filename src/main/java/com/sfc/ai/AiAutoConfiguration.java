@@ -10,11 +10,7 @@ import com.sfc.ai.core.LlmResolver;
 import com.sfc.ai.core.adapter.DeepSeekChatAdapter;
 import com.sfc.ai.core.adapter.LlmChatAdapterRegistry;
 import com.sfc.ai.core.adapter.OpenAiChatAdapter;
-import com.sfc.ai.core.memory.ChatMemoryRepairer;
-import com.sfc.ai.core.memory.JpaChatMemoryRepository;
-import com.sfc.ai.model.po.LlmModel;
-import com.sfc.ai.repo.LlmModelRepo;
-import com.sfc.ai.service.impl.AiChatMemoryServiceImpl;
+import com.sfc.ai.core.session.SessionToolCallCompensator;
 import com.sfc.ai.service.impl.AiConversationServiceImpl;
 import com.sfc.ai.service.impl.LlmModelServiceImpl;
 import com.sfc.ai.service.impl.LlmProviderServiceImpl;
@@ -24,15 +20,13 @@ import com.sfc.ai.core.tool.ToolProvider;
 import com.sfc.ai.tool.CommonTools;
 import com.sfc.ai.tool.NetDiskTools;
 import com.sfc.ai.tool.TextSearchTools;
-import org.springframework.boot.persistence.autoconfigure.EntityScan;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
-import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 
 /**
  * AI 服务的装配中枢。
  *
- * <p><b>为什么保留 {@code @Import} 这种显式清单形式：</b>被导入的这 28 个类里，大部分
+ * <p><b>为什么保留 {@code @Import} 这种显式清单形式：</b>被导入的这 26 个类里，大部分
  * （Service 实现、核心组件、Tool）并没有 {@code @Service}/{@code @Component} 等构造型注解，
  * 插件期是靠这里的显式 {@code @Import} 装配的。迁移为微服务后<b>刻意不改写为组件扫描</b>，
  * 以保证 Bean 集合与插件期逐字一致、不产生装配漂移。</p>
@@ -50,10 +44,8 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
         LlmQueryController.class,
         ChatClientService.class,
         AiWebSocketConfig.class,
-        AiChatMemoryServiceImpl.class,
         AgentExecutorFactory.class,
         AiChatWebSocketHandler.class,
-        JpaChatMemoryRepository.class,
         LlmChatAdapterRegistry.class,
         OpenAiChatAdapter.class,
         DeepSeekChatAdapter.class,
@@ -66,7 +58,7 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
         ConversationTitleGenerator.class,
         ChatRunner.class,
         LlmResolver.class,
-        ChatMemoryRepairer.class,
+        SessionToolCallCompensator.class,
         ToolProvider.class,
         SensitiveToolRegistry.class,
         SensitiveToolCallRecordServiceImpl.class,

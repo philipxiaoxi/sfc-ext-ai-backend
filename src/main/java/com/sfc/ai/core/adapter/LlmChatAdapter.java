@@ -56,7 +56,9 @@ public interface LlmChatAdapter {
     /**
      * 从模型响应中提取推理内容（Chain of Thought）。
      * <p>
-     * 各适配器根据自身模型响应的具体类型提取 CoT 内容。
+     * 各适配器根据自身模型响应的具体类型提取 CoT 内容，供 {@code ChatRunner} 以流式
+     * TEXT 消息实时下发给前端展示。会话记忆中的 reasoning 由 Spring AI 原生
+     * {@code ReasoningPart} 随 {@code AssistantMessage} 持久化并回放，不依赖本方法。
      * 默认实现返回 null，表示不支持推理内容提取。
      *
      * @param message 模型返回的响应消息
@@ -70,11 +72,11 @@ public interface LlmChatAdapter {
     /**
      * 预处理即将发送给 LLM 的消息列表。
      * <p>
-     * 适配器可将通用消息类型转换为提供商特定的消息类型，
-     * 以保留厂商特有的消息字段（如推理内容），确保序列化为 HTTP 请求时不丢失。
+     * 适配器可将通用消息类型转换为提供商特定的消息类型，确保序列化为 HTTP 请求时不丢失。
+     * reasoning 已是 Spring AI 消息的标准 {@code ReasoningPart}，由模型实现原生回放。
      * 默认实现直接返回原列表，无需转换的适配器无需重写。
      *
-     * @param messages 当前请求的消息列表（含从记忆恢复的历史消息）
+     * @param messages 当前请求的消息列表（含从 Spring AI Session 恢复的历史消息）
      * @return 预处理后的消息列表
      */
     default List<Message> preprocessMessages(List<Message> messages) {

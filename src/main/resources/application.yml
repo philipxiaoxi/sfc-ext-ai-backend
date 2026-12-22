@@ -61,6 +61,22 @@ spring:
         order_inserts: true
         jdbc:
           batch_size: 200
+  # AI 会话消息记忆：Spring AI Session API（JDBC 仓库）。
+  # 仅支持 PostgreSQL（唯一受支持数据源，官方 JDBC 方言包含 PostgreSQL；SQLite 不受支持）。
+  # AI_SESSION / AI_SESSION_INDEX / AI_SESSION_EVENT 三张表由 Spring AI 在启动时按 schema-postgresql.sql
+  # 初始化（不受 Hibernate ddl-auto 管理）；旧的 ai_chat_memory 表不再使用。
+  ai:
+    session:
+      # 会话消息记忆默认有效期（Spring AI Session TTL），到期后仅由清理逻辑删除
+      time-to-live: ${SFC_AI_SESSION_TIME_TO_LIVE:60d}
+      # 系统提示词每次请求由 ChatRunner 拼装，不写入会话日志
+      allow-system-messages: false
+      repository:
+        jdbc:
+          # 外部 PostgreSQL 默认不会自动建表，必须显式 always（或由 DBA 预建表后置 never）
+          initialize-schema: ${SFC_AI_SESSION_INITIALIZE_SCHEMA:always}
+          # DDL 失败立即终止启动，避免三张表缺失推迟到首次对话才暴露
+          continue-on-error: ${SFC_AI_SESSION_CONTINUE_ON_ERROR:false}
 sfc:
   internal:
     key: ${SFC_INTERNAL_KEY:}
