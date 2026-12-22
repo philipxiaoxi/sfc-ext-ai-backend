@@ -46,7 +46,7 @@ public class LlmProvider extends SfcAuditModel {
     /**
      * 自定义请求头（JSON 格式 key: value）
      */
-    @Lob
+    @Column(columnDefinition = "text")
     private String customHeader;
 
 }

@@ -35,24 +35,24 @@ public class AiChatMemory extends SfcAuditModel {
     /**
      * 消息文本内容
      */
-    @Lob
+    @Column(columnDefinition = "text")
     private String content;
 
     /**
      * 消息元数据（JSON 格式）
      */
-    @Lob
+    @Column(columnDefinition = "text")
     private String messageMetadata;
 
     /**
      * 工具调用数据（JSON 格式，仅 ASSISTANT 和 TOOL 类型的消息使用）
      */
-    @Lob
+    @Column(columnDefinition = "text")
     private String toolCallData;
 
     /**
      * LLM 在产生这条对话消息时的思考内容
      */
-    @Lob
+    @Column(columnDefinition = "text")
     private String reasoningContent;
 }

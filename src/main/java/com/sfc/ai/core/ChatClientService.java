@@ -11,9 +11,10 @@ import com.sfc.ai.model.po.LlmProvider;
 import com.sfc.ai.tool.CommonTools;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.ToolCallingAdvisor;
-import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.client.advisor.api.MemoryAdvisor;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.model.tool.ToolCallingManager;
+import org.springframework.ai.session.SessionService;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -31,12 +32,14 @@ public class ChatClientService {
 
     private final CommonTools commonTools;
 
-    public ChatClientService(JpaChatMemoryRepository chatMemoryRepository,
-                              LlmChatAdapterRegistry adapterRegistry,
-                              CommonTools commonTools) {
+    private final SessionService sessionService;
+
+    public ChatClientService(JpaChatMemoryRepository chatMemoryRepository, LlmChatAdapterRegistry adapterRegistry, CommonTools commonTools, SessionService sessionService) {
         this.chatMemoryRepository = chatMemoryRepository;
         this.adapterRegistry = adapterRegistry;
         this.commonTools = commonTools;
+        this.sessionService = sessionService;
+        System.out.println(sessionService);
     }
 
     /**
@@ -71,7 +74,7 @@ public class ChatClientService {
                                 .chatMemoryRepository(chatMemoryRepository)
                                 .build()),
                         new MessageConvertAdvisor(adapter));
-        builder.defaultAdvisors(advisorSpec -> advisorSpec.param(ChatMemory.CONVERSATION_ID, conversationId));
+        builder.defaultAdvisors(advisorSpec -> advisorSpec.param(MemoryAdvisor.CONVERSATION_ID, conversationId));
 
         if (builderConsumer != null) {
             builderConsumer.accept(builder);

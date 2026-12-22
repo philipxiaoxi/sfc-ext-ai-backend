@@ -2,12 +2,7 @@ package com.sfc.ai.model.po;
 
 import com.sfc.ai.constant.SensitiveToolCallStatus;
 import com.sfc.cloud.data.model.SfcAuditModel;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.Index;
-import jakarta.persistence.Lob;
-import jakarta.persistence.Table;
+import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -48,7 +43,7 @@ public class SensitiveToolCallRecord extends SfcAuditModel {
     /**
      * 工具调用参数（JSON 格式）
      */
-    @Lob
+    @Column(columnDefinition = "text")
     private String arguments;
 
     /**
@@ -65,6 +60,6 @@ public class SensitiveToolCallRecord extends SfcAuditModel {
     /**
      * 工具执行结果或错误信息
      */
-    @Lob
+    @Column(columnDefinition = "text")
     private String result;
 }

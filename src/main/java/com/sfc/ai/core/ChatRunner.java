@@ -122,11 +122,12 @@ public class ChatRunner {
 
         // 6. 订阅流（与原 AgentExecutor.handleChat 顺序 1:1 平移，不重排算子）
         // 用户名经 SfcCurrentUserSupport 取展示名：微服务侧身份只有 uid 时不会 NPE，退化为 "uid:<id>"
-        sessionContext.setDisposable(chatClient.prompt(Prompt.builder()
-                        .messages(SystemMessage.builder()
-                                .text(SYSTEM_PROMPT_PREFIX + SfcCurrentUserSupport.displayName(sessionContext.getUser()))
-                                .build())
+        Prompt prompt = Prompt.builder()
+                .messages(SystemMessage.builder()
+                        .text(SYSTEM_PROMPT_PREFIX + SfcCurrentUserSupport.displayName(sessionContext.getUser()))
                         .build())
+                .build();
+        sessionContext.setDisposable(chatClient.prompt(prompt)
                 .user(chatData.getContent())
                 .stream()
                 .chatResponse()
