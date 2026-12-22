@@ -36,6 +36,13 @@ public interface AiConversationService extends SfcCrudService<AiConversation> {
     AiConversation findByConversationId(String conversationId);
 
     /**
+     * 刷新指定会话的 {@code updateAt} 为当前时间。
+     *
+     * @param conversationId 会话 ID
+     */
+    void updateUpdateAt(String conversationId);
+
+    /**
      * 获取指定会话的完整历史消息记录。
      * <p>
      * 将持久化的 {@link com.sfc.ai.model.po.AiChatMemory} 实体按发生顺序扁平化为前端可直接渲染的消息列表，

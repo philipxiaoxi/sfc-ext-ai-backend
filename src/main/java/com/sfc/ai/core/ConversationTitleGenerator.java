@@ -2,7 +2,6 @@ package com.sfc.ai.core;
 
 import com.sfc.ai.constant.LlmMessageType;
 import com.sfc.ai.core.LlmResolver.LlmContext;
-import com.sfc.ai.core.SessionContext;
 import com.sfc.ai.core.adapter.LlmChatAdapter;
 import com.sfc.ai.core.adapter.LlmChatAdapterRegistry;
 import com.sfc.ai.core.channel.MessageChannel;
@@ -45,14 +44,15 @@ public class ConversationTitleGenerator {
      * @param autoGenerateTitle   是否启用首聊自动生成标题
      *                            （由上游 {@code AgentExecutorConfig} 透传；
      *                             子 Agent 体系可置 false 以跳过标题生成）
+     * @return 标题生成任务；未启用自动生成标题时返回已完成的 Future
      */
-    public void fireIfNew(MessageChannel channel,
-                          SessionContext sessionContext,
-                          String userContent,
-                          LlmContext ctx,
-                          boolean autoGenerateTitle) {
+    public CompletableFuture<Void> fireIfNew(MessageChannel channel,
+                                             SessionContext sessionContext,
+                                             String userContent,
+                                             LlmContext ctx,
+                                             boolean autoGenerateTitle) {
         if (!autoGenerateTitle) {
-            return;
+            return CompletableFuture.completedFuture(null);
         }
         CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
             try {
@@ -64,6 +64,7 @@ public class ConversationTitleGenerator {
             }
         });
         sessionContext.setTitleFuture(future);
+        return future;
     }
 
     /**

@@ -18,6 +18,7 @@ import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +47,11 @@ public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation
     @Override
     public AiConversation findByConversationId(String conversationId) {
         return aiConversationRepo.findByConversationId(conversationId).orElse(null);
+    }
+
+    @Override
+    public void updateUpdateAt(String conversationId) {
+        aiConversationRepo.updateUpdateAtByConversationId(conversationId, new Date());
     }
 
     @Override

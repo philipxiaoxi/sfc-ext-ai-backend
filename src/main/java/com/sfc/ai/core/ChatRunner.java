@@ -13,6 +13,7 @@ import com.sfc.ai.model.chat.message.LlmResponse;
 import com.sfc.ai.model.chat.payload.ChatPayload;
 import com.sfc.ai.model.chat.payload.DonePayload;
 import com.sfc.ai.model.chat.payload.TextPayload;
+import com.sfc.ai.service.AiConversationService;
 import com.sfc.common.model.UserPrincipal;
 import com.sfc.common.utils.SfcStringUtils;
 import lombok.RequiredArgsConstructor;
@@ -28,6 +29,7 @@ import reactor.core.publisher.Flux;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * CHAT 请求执行器。
@@ -49,6 +51,7 @@ public class ChatRunner {
     private final ToolProvider toolProvider;
     private final ConversationTitleGenerator titleGenerator;
     private final SensitiveToolRegistry sensitiveToolRegistry;
+    private final AiConversationService aiConversationService;
 
     /**
      * 执行一次 CHAT 请求的全流程。
@@ -75,13 +78,23 @@ public class ChatRunner {
         LlmResolver.LlmContext ctx = llmResolver.resolve(
                 chatData.getModelId(), sessionContext.getUser());
 
-        // 2. 首聊标题副作用（先记录 isFirstChat，再 mark，再 fire；保留原 handleChat 顺序）
+        // 2. 首聊标题副作用（先记录 isFirstChat，再 mark，再 fire；保留原 handleChat 顺序），并在每次收到用户消息后，更新会话的updateAt
         boolean isFirstChat = sessionContext.isFirstChat();
         sessionContext.markFirstChatDone();
+        String conversationId = sessionContext.getConversationId();
+        CompletableFuture<?> titleFuture;
         if (isFirstChat) {
-            titleGenerator.fireIfNew(channel, sessionContext, chatData.getContent(),
-                    ctx, config.isAutoGenerateTitle());
+            titleFuture = titleGenerator.fireIfNew(channel, sessionContext, chatData.getContent(), ctx, config.isAutoGenerateTitle());
+        } else {
+            titleFuture = CompletableFuture.completedFuture(null);
         }
+        titleFuture.whenComplete((_, _) -> {
+            try {
+                aiConversationService.updateUpdateAt(conversationId);
+            } catch (Exception e) {
+                log.warn("更新对话记录时间失败，conversationId={}", conversationId, e);
+            }
+        });
 
         // 3. 计时起点（与原 handleChat 一致：adapter 解析后即捕获，覆盖工具聚合+ChatClient 构造+订阅响应全过程）
         long startTime = System.currentTimeMillis();
