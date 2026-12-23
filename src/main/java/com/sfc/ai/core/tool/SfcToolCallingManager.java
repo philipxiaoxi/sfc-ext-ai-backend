@@ -3,6 +3,7 @@ package com.sfc.ai.core.tool;
 import com.sfc.ai.constant.LlmMessageType;
 import com.sfc.ai.core.ToolExecutionManager;
 import com.sfc.ai.core.channel.MessageChannel;
+import com.sfc.ai.core.session.AiTurnGroupTracker;
 import com.sfc.ai.model.chat.payload.ToolCallStartPayload;
 import com.sfc.common.model.UserPrincipal;
 import lombok.extern.slf4j.Slf4j;
@@ -85,6 +86,9 @@ public class SfcToolCallingManager implements ToolCallingManager {
     /** 当前 AI 会话 ID，用于敏感工具调用记录 */
     private final String conversationId;
 
+    /** 当前轮次的连续折叠组计时器，用于记录工具调用所属分组的耗时 */
+    private final AiTurnGroupTracker turnGroupTracker;
+
     /**
      * 构造工具调用管理器。
      *
@@ -98,6 +102,7 @@ public class SfcToolCallingManager implements ToolCallingManager {
      * @param pendingOps                     待批准的操作列表
      * @param fullAuthMode                   是否完全授权模式，开启后敏感工具直接执行无需用户批准
      * @param conversationId                 当前 AI 会话 ID，用于敏感工具调用记录
+     * @param turnGroupTracker               当前轮次的连续折叠组计时器
      */
     public SfcToolCallingManager(ToolCallbackResolver toolCallbackResolver,
                                  ToolExecutionExceptionProcessor toolExecutionExceptionProcessor,
@@ -107,7 +112,8 @@ public class SfcToolCallingManager implements ToolCallingManager {
                                  SensitiveToolRegistry sensitiveToolRegistry,
                                  List<PendingApproval> pendingOps,
                                  boolean fullAuthMode,
-                                 String conversationId) {
+                                 String conversationId,
+                                 AiTurnGroupTracker turnGroupTracker) {
         this.toolCallbackResolver = toolCallbackResolver;
         this.toolExecutionExceptionProcessor = toolExecutionExceptionProcessor;
         this.executionManager = executionManager;
@@ -117,6 +123,7 @@ public class SfcToolCallingManager implements ToolCallingManager {
         this.pendingOps = pendingOps;
         this.fullAuthMode = fullAuthMode;
         this.conversationId = conversationId;
+        this.turnGroupTracker = turnGroupTracker;
     }
 
     @Override
@@ -212,6 +219,7 @@ public class SfcToolCallingManager implements ToolCallingManager {
      */
     private void notifyToolCallStarts(List<AssistantMessage.ToolCall> toolCalls) {
         for (AssistantMessage.ToolCall toolCall : toolCalls) {
+            turnGroupTracker.onToolCallStart(System.currentTimeMillis());
             executionManager.announceToolCall(toolCall.id(), toolCall.name());
             ToolCallStartPayload payload = new ToolCallStartPayload();
             payload.setId(toolCall.id());

@@ -10,6 +10,7 @@ import com.sfc.ai.core.LlmResolver;
 import com.sfc.ai.core.adapter.DeepSeekChatAdapter;
 import com.sfc.ai.core.adapter.LlmChatAdapterRegistry;
 import com.sfc.ai.core.adapter.OpenAiChatAdapter;
+import com.sfc.ai.core.session.AiTurnRecordService;
 import com.sfc.ai.core.session.SessionToolCallCompensator;
 import com.sfc.ai.service.impl.AiConversationServiceImpl;
 import com.sfc.ai.service.impl.LlmModelServiceImpl;
@@ -59,6 +60,7 @@ import org.springframework.context.annotation.Import;
         ChatRunner.class,
         LlmResolver.class,
         SessionToolCallCompensator.class,
+        AiTurnRecordService.class,
         ToolProvider.class,
         SensitiveToolRegistry.class,
         SensitiveToolCallRecordServiceImpl.class,

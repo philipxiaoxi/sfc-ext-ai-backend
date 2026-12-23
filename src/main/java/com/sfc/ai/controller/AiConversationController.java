@@ -39,7 +39,7 @@ public class AiConversationController {
      * 获取指定会话的完整历史消息记录。
      * <p>
      * 返回的 {@link ConversationHistoryVo#getMessages()} 包含用户消息、AI 助手思考内容与正文、
-     * 工具调用及其结果，前端可直接渲染。
+     * 工具调用及其结果，以及用于恢复轮次终态和耗时的附加 {@code done} 记录，前端可直接渲染。
      *
      * @param conversationId 会话 ID（对应 WebSocket 协议的 sessionId）
      * @return 会话历史 VO

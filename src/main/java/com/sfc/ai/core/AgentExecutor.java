@@ -1,7 +1,9 @@
 package com.sfc.ai.core;
 
+import com.sfc.ai.constant.AiTurnStatus;
 import com.sfc.ai.constant.LlmMessageType;
 import com.sfc.ai.core.channel.MessageChannel;
+import com.sfc.ai.core.session.AiTurnRecordService;
 import com.sfc.ai.core.session.SessionToolCallCompensator;
 import com.sfc.ai.core.tool.PendingApproval;
 import com.sfc.ai.core.tool.RegisteredTool;
@@ -16,6 +18,7 @@ import com.sfc.ai.model.chat.payload.SwitchModePayload;
 import com.sfc.ai.model.chat.payload.TextPayload;
 import com.sfc.ai.model.chat.payload.ToolCallAckPayload;
 import com.sfc.ai.model.chat.message.UserRequest;
+import com.sfc.ai.model.chat.session.AiTurnTerminal;
 import com.sfc.ai.model.po.AiConversation;
 import com.sfc.ai.service.AiConversationService;
 import com.sfc.ai.service.SensitiveToolCallRecordService;
@@ -60,6 +63,9 @@ public class AgentExecutor {
     /** 会话悬空工具调用补偿器（无状态 Spring 服务，基于 Spring AI Session API） */
     private final SessionToolCallCompensator compensator;
 
+    /** 轮次终态记录服务，用于历史恢复时还原耗时和结束状态 */
+    private final AiTurnRecordService turnRecordService;
+
     /** 会话目录服务，用于 START_SESSION 时校验 owner、确保目录记录存在 */
     private final AiConversationService aiConversationService;
 
@@ -90,6 +96,7 @@ public class AgentExecutor {
      * @param channel               下行消息通道
      * @param chatRunner            CHAT 请求执行器
      * @param compensator            会话悬空工具调用补偿器
+     * @param turnRecordService      轮次终态记录服务
      * @param aiConversationService 会话目录服务
      * @param config                Agent 执行器配置
      * @param sensitiveToolRegistry 敏感工具注册表
@@ -98,6 +105,7 @@ public class AgentExecutor {
     public AgentExecutor(MessageChannel channel,
                           ChatRunner chatRunner,
                           SessionToolCallCompensator compensator,
+                          AiTurnRecordService turnRecordService,
                           AiConversationService aiConversationService,
                           AgentExecutorConfig config,
                           SensitiveToolRegistry sensitiveToolRegistry,
@@ -105,6 +113,7 @@ public class AgentExecutor {
         this.channel = channel;
         this.chatRunner = chatRunner;
         this.compensator = compensator;
+        this.turnRecordService = turnRecordService;
         this.aiConversationService = aiConversationService;
         this.config = config;
         this.sensitiveToolRegistry = sensitiveToolRegistry;
@@ -134,6 +143,8 @@ public class AgentExecutor {
         // 先取消响应流订阅，再解除工具/审批阻塞：避免工具被取消后 ToolCallingAdvisor 的下一轮
         // 抢先把“取消异常”写成工具结果，从而让补偿器失去写入中文占位的机会。
         try {
+            // 连接关闭属于轮次中断，先标记为停止以抑制流异常回调把终态误记为失败。
+            sessionContext.stop();
             sessionContext.dispose();
         } catch (Exception e) {
             log.warn("关闭时释放会话资源失败，继续执行清理与补偿", e);
@@ -159,6 +170,7 @@ public class AgentExecutor {
             } catch (Exception e) {
                 log.warn("关闭时会话记忆补偿失败", e);
             } finally {
+                recordInterruptedTurn();
                 sessionContext.clearSession();
             }
         }
@@ -330,7 +342,8 @@ public class AgentExecutor {
      *       错误结果被下一轮工具循环写入会话日志）</li>
      *   <li>通过 {@link ToolExecutionManager#cancelAll(String, MessageChannel)} 取消所有进行中的工具调用</li>
      *   <li>通过 {@link #compensateDanglingToolCalls()} 为会话日志中悬空的工具调用写入中文补偿结果</li>
-     *   <li>通过 {@link SessionContext#trySendDone()} 去重发送一次 {@link LlmMessageType#DONE} "已停止"</li>
+     *   <li>通过 {@link SessionContext#claimTerminal} 领取唯一终态，记录历史并发送一次
+     *       {@link LlmMessageType#DONE} "已停止"</li>
      * </ol>
      */
     private void handleStop() {
@@ -355,9 +368,15 @@ public class AgentExecutor {
             compensateDanglingToolCalls();
         }
 
-        if (sessionContext.trySendDone()) {
+        AiTurnTerminal terminal = sessionContext.claimTerminal(AiTurnStatus.STOPPED, "已停止");
+        if (terminal != null) {
+            turnRecordService.recordFinished(sessionContext.getConversationId(), terminal);
             DonePayload donePayload = new DonePayload();
-            donePayload.setReason("已停止");
+            donePayload.setReason(terminal.reason());
+            donePayload.setModelId(terminal.modelId());
+            donePayload.setTime(terminal.durationMs());
+            donePayload.setStatus(terminal.status());
+            donePayload.setGroupDurations(terminal.groupDurations());
             channel.send(LlmMessageType.DONE, donePayload);
         }
     }
@@ -441,5 +460,18 @@ public class AgentExecutor {
             return;
         }
         compensator.compensate(sessionContext.getConversationId());
+    }
+
+    /**
+     * 在连接关闭时把尚未结束的当前轮次记录为中断。
+     *
+     * <p>已经正常完成、失败或停止的轮次已领取过终态，此处不会重复写入。
+     */
+    private void recordInterruptedTurn() {
+        AiTurnTerminal terminal = sessionContext.claimTerminal(
+                AiTurnStatus.INTERRUPTED, "连接已断开");
+        if (terminal != null) {
+            turnRecordService.recordFinished(sessionContext.getConversationId(), terminal);
+        }
     }
 }

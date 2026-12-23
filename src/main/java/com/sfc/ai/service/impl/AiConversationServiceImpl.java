@@ -5,6 +5,7 @@ import com.sfc.ai.model.vo.ConversationHistoryVo;
 import com.sfc.ai.model.vo.HistoryMessageVo;
 import com.sfc.ai.repo.AiConversationRepo;
 import com.sfc.ai.service.AiConversationService;
+import com.sfc.ai.core.session.AiTurnRecordService;
 import com.sfc.cloud.data.service.SfcCrudServiceImpl;
 import com.sfc.common.exception.SfcJsonException;
 import com.sfc.common.utils.SfcMapperHolder;
@@ -94,11 +95,11 @@ public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation
         AiConversation conversation = aiConversationRepo.findByConversationId(conversationId)
                 .orElseThrow(() -> new SfcJsonException("会话不存在"));
 
-        // 读取全量原始消息事件：仅 MESSAGE、排除压缩摘要的 synthetic 事件，不限制为 active view，
-        // 这样压缩覆盖的历史消息仍可完整展示。
+        // 读取全量原始消息事件与轮次结束记录：排除压缩摘要的 synthetic 事件，不限制为 active view，
+        // 这样压缩覆盖的历史消息仍可完整展示，轮次也能恢复终态与耗时。
         List<SessionEvent> events = sessionService.getEvents(conversationId,
                 EventFilter.builder()
-                        .eventTypes(Set.of(EventType.MESSAGE))
+                        .eventTypes(Set.of(EventType.MESSAGE, AiTurnRecordService.TURN_FINISHED_EVENT))
                         .excludeSynthetic(true)
                         .build());
 
@@ -121,6 +122,8 @@ public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation
      *       {@code toJson(responseData)} 带引号约定）并置为 done</li>
      *   <li>{@code SYSTEM} — 忽略（系统提示词不进入会话日志）</li>
      * </ul>
+     * 另将 {@link AiTurnRecordService#TURN_FINISHED_EVENT} 还原为 {@code done} 记录，
+     * 交由新前端展示轮次终态；旧前端会忽略该角色。
      *
      * @param events 按日志顺序（seq 升序）排列的消息事件列表
      * @return 扁平化的历史消息 VO 列表
@@ -131,6 +134,15 @@ public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation
 
         for (SessionEvent event : events) {
             if (!event.hasMessage()) {
+                if (AiTurnRecordService.TURN_FINISHED_EVENT.equals(event.getType())) {
+                    AiTurnRecordService.ParsedTerminal terminal =
+                            AiTurnRecordService.parsePayload(event.getPayload());
+                    if (terminal != null) {
+                        result.add(HistoryMessageVo.done(
+                                terminal.status().name(), terminal.time(),
+                                terminal.modelId(), terminal.reason(), terminal.groupDurations()));
+                    }
+                }
                 continue;
             }
             Message message = event.getMessage();

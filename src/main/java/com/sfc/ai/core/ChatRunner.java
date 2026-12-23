@@ -1,8 +1,10 @@
 package com.sfc.ai.core;
 
+import com.sfc.ai.constant.AiTurnStatus;
 import com.sfc.ai.constant.LlmMessageType;
 import com.sfc.ai.core.adapter.LlmChatAdapter;
 import com.sfc.ai.core.channel.MessageChannel;
+import com.sfc.ai.core.session.AiTurnRecordService;
 import com.sfc.ai.core.tool.FallbackToolCallbackResolver;
 import com.sfc.ai.core.tool.PendingApproval;
 import com.sfc.ai.core.tool.SensitiveToolRegistry;
@@ -13,6 +15,7 @@ import com.sfc.ai.model.chat.message.LlmResponse;
 import com.sfc.ai.model.chat.payload.ChatPayload;
 import com.sfc.ai.model.chat.payload.DonePayload;
 import com.sfc.ai.model.chat.payload.TextPayload;
+import com.sfc.ai.model.chat.session.AiTurnTerminal;
 import com.sfc.ai.service.AiConversationService;
 import com.sfc.common.model.UserPrincipal;
 import com.sfc.common.utils.SfcStringUtils;
@@ -52,6 +55,7 @@ public class ChatRunner {
     private final ConversationTitleGenerator titleGenerator;
     private final SensitiveToolRegistry sensitiveToolRegistry;
     private final AiConversationService aiConversationService;
+    private final AiTurnRecordService turnRecordService;
 
     /**
      * 执行一次 CHAT 请求的全流程。
@@ -117,16 +121,19 @@ public class ChatRunner {
                 toolExecutionManager, channel, currentUser,
                 sensitiveToolRegistry, pendingOps,
                 config.isFullAuthMode(),
-                sessionContext.getConversationId());
+                sessionContext.getConversationId(),
+                sessionContext.getTurnGroupTracker());
 
         // 5. ChatClient 构造（接入 Spring AI Session 记忆；uid 用于写入 Session metadata 的 owner）
         ChatClient chatClient = chatClientService.getChatClient(
                 ctx.provider(), ctx.model(), sessionContext.getConversationId(),
-                currentUser == null ? null : currentUser.getId(), ctx.adapter(),
+                currentUser == null ? null : currentUser.getId(),
+                ctx.adapter(),
                 sfcToolCallingManager,
-                builder -> builder.defaultTools(allTools.toArray()));
+                builder -> builder.defaultTools(allTools.toArray())
+        );
 
-        sessionContext.startChat();
+        sessionContext.startChat(startTime, ctx.model().getModelId());
 
         // 6. 订阅流（与原 AgentExecutor.handleChat 顺序 1:1 平移，不重排算子）
         // 用户名经 SfcCurrentUserSupport 取展示名：微服务侧身份只有 uid 时不会 NPE，退化为 "uid:<id>"
@@ -147,19 +154,38 @@ public class ChatRunner {
                     if (sessionContext.isStopped()) {
                         return;
                     }
-                    channel.sendError("LLM 响应流处理过程中出错: " + throwable.getMessage());
+                    AiTurnTerminal terminal = sessionContext.claimTerminal(
+                            AiTurnStatus.FAILED, "LLM 响应流处理过程中出错");
+                    if (terminal != null) {
+                        turnRecordService.recordFinished(sessionContext.getConversationId(), terminal);
+                        channel.sendError("LLM 响应流处理过程中出错: " + throwable.getMessage());
+                    }
                     log.error("ai 消息发送出错", throwable);
                 })
                 .doOnComplete(() -> {
-                    if (sessionContext.trySendDone()) {
+                    if (sessionContext.isStopped()) {
+                        return;
+                    }
+                    AiTurnTerminal terminal = sessionContext.claimTerminal(AiTurnStatus.COMPLETED, "已完成");
+                    if (terminal != null) {
+                        turnRecordService.recordFinished(sessionContext.getConversationId(), terminal);
                         DonePayload donePayload = new DonePayload();
-                        donePayload.setReason("已完成");
-                        donePayload.setModelId(ctx.model().getModelId());
-                        donePayload.setTime(System.currentTimeMillis() - startTime);
+                        donePayload.setReason(terminal.reason());
+                        donePayload.setModelId(terminal.modelId());
+                        donePayload.setTime(terminal.durationMs());
+                        donePayload.setStatus(terminal.status());
+                        donePayload.setGroupDurations(terminal.groupDurations());
                         channel.send(LlmMessageType.DONE, donePayload);
                     }
                 })
-                .subscribe(response -> channel.send(response.getType(), response.getData())));
+                .subscribe(response -> {
+                    if (response.getType() == LlmMessageType.TEXT
+                            && response.getData() instanceof TextPayload textPayload) {
+                        sessionContext.getTurnGroupTracker()
+                                .onTextPayload(textPayload, System.currentTimeMillis());
+                    }
+                    channel.send(response.getType(), response.getData());
+                }));
     }
 
     /**
