@@ -25,6 +25,9 @@ public enum LlmMessageType {
     /** 对话标题更新 */
     TITLE_UPDATE,
 
+    /** 本轮 Token 用量实时更新 */
+    USAGE_UPDATE,
+
     /**已停止回应标记 */
     DONE,
 

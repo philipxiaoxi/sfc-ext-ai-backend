@@ -34,4 +34,9 @@ public class DonePayload {
      * 本轮各连续思考/工具折叠组的耗时（毫秒），按发生顺序排列。
      */
     private List<Long> groupDurations;
+
+    /**
+     * 本轮冻结的 Token 用量与最新上下文快照；未采集到用量时为 null。
+     */
+    private UsageUpdatePayload usage;
 }

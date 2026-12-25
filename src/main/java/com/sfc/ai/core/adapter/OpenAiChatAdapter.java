@@ -2,10 +2,15 @@ package com.sfc.ai.core.adapter;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.openai.core.JsonNumber;
+import com.openai.core.JsonValue;
+import com.openai.models.completions.CompletionUsage;
 import com.sfc.ai.model.po.LlmModel;
 import com.sfc.ai.model.po.LlmProvider;
 import com.sfc.common.utils.SfcMapperHolder;
 import com.sfc.common.utils.SfcStringUtils;
+import org.jspecify.annotations.Nullable;
+import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
@@ -49,7 +54,32 @@ public class OpenAiChatAdapter implements LlmChatAdapter {
                         .apiKey(provider.getApiKey())
                         .baseUrl(provider.getBaseUrl())
                         .reasoningEffort(model.getReasoningEffect())
+                        .streamOptions(OpenAiChatOptions.StreamOptions.builder()
+                                .includeUsage(true)
+                                .build())
                         .build())
                 .build();
+    }
+
+    @Nullable
+    @Override
+    public Long extractCachedInputTokens(@Nullable Usage usage) {
+        Long standard = LlmChatAdapter.super.extractCachedInputTokens(usage);
+        if (standard != null) {
+            return standard;
+        }
+        if (usage != null && usage.getNativeUsage() instanceof CompletionUsage completionUsage) {
+            Optional<Long> cached = completionUsage.promptTokensDetails()
+                    .flatMap(CompletionUsage.PromptTokensDetails::cachedTokens);
+            if (cached.isPresent()) {
+                return Math.max(0L, cached.get());
+            }
+            // 兼容部分 OpenAI 兼容网关（如 DeepSeek 风格）将缓存命中放在顶层扩展字段 prompt_cache_hit_tokens
+            JsonValue hitTokens = completionUsage._allProperties().get("prompt_cache_hit_tokens");
+            if (hitTokens instanceof JsonNumber jsonNumber) {
+                return Math.max(0L, jsonNumber.value().longValue());
+            }
+        }
+        return null;
     }
 }

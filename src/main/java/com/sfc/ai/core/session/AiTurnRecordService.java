@@ -1,6 +1,7 @@
 package com.sfc.ai.core.session;
 
 import com.sfc.ai.constant.AiTurnStatus;
+import com.sfc.ai.model.chat.session.AiTokenUsage;
 import com.sfc.ai.model.chat.session.AiTurnTerminal;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.session.EventType;
@@ -10,6 +11,7 @@ import org.springframework.ai.session.SessionService;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -63,6 +65,14 @@ public class AiTurnRecordService {
             if (terminal.reason() != null) {
                 builder.payload("reason", terminal.reason());
             }
+            if (terminal.usage() != null && terminal.usage().hasUsage()) {
+                Map<String, Object> usageMap = new LinkedHashMap<>();
+                usageMap.put("inputTokens", terminal.usage().inputTokens());
+                usageMap.put("cachedInputTokens", terminal.usage().cachedInputTokens());
+                usageMap.put("outputTokens", terminal.usage().outputTokens());
+                usageMap.put("contextTokens", terminal.usage().contextTokens());
+                builder.payload("usage", usageMap);
+            }
             sessionService.appendEvent(builder.build());
         } catch (Exception e) {
             log.warn("写入 AI 轮次结束记录失败，conversationId={}，status={}",
@@ -87,7 +97,34 @@ public class AiTurnRecordService {
         Long time = parseNonNegativeLong(payload.get("time"));
         return new ParsedTerminal(status, time, stringValue(payload.get("modelId")),
                 stringValue(payload.get("reason")),
-                parseGroupDurations(payload.get("groupDurations")));
+                parseGroupDurations(payload.get("groupDurations")),
+                parseUsage(payload.get("usage")));
+    }
+
+    /**
+     * 解析事件载荷中的 Token 用量快照。
+     *
+     * @param rawValue 载荷中的原始 usage 对象
+     * @return 解析后的用量快照；字段缺失、格式异常或全为 0 时返回 null
+     */
+    private static AiTokenUsage parseUsage(Object rawValue) {
+        if (!(rawValue instanceof Map<?, ?> map)) {
+            return null;
+        }
+        Long inputTokens = parseNonNegativeLong(map.get("inputTokens"));
+        Long cachedInputTokens = parseNonNegativeLong(map.get("cachedInputTokens"));
+        Long outputTokens = parseNonNegativeLong(map.get("outputTokens"));
+        Long contextTokens = parseNonNegativeLong(map.get("contextTokens"));
+        if (inputTokens == null && cachedInputTokens == null && outputTokens == null && contextTokens == null) {
+            return null;
+        }
+        AiTokenUsage usage = new AiTokenUsage(
+                inputTokens == null ? 0L : inputTokens,
+                cachedInputTokens == null ? 0L : cachedInputTokens,
+                outputTokens == null ? 0L : outputTokens,
+                contextTokens == null ? 0L : contextTokens
+        );
+        return usage.hasUsage() ? usage : null;
     }
 
     /**
@@ -167,8 +204,9 @@ public class AiTurnRecordService {
      * @param modelId        模型标识，缺失时为 null
      * @param reason         结束原因，缺失时为 null
      * @param groupDurations 各连续思考/工具折叠组的耗时（毫秒）
+     * @param usage          本轮冻结的 Token 用量与末次上下文快照，缺失时为 null
      */
     public record ParsedTerminal(AiTurnStatus status, Long time, String modelId, String reason,
-                                 List<Long> groupDurations) {
+                                 List<Long> groupDurations, AiTokenUsage usage) {
     }
 }

@@ -3,6 +3,7 @@ package com.sfc.ai.core;
 import com.sfc.ai.constant.AiTurnStatus;
 import com.sfc.ai.constant.LlmMessageType;
 import com.sfc.ai.core.adapter.LlmChatAdapter;
+import com.sfc.ai.core.advisor.TokenUsageAdvisor;
 import com.sfc.ai.core.channel.MessageChannel;
 import com.sfc.ai.core.session.AiTurnRecordService;
 import com.sfc.ai.core.tool.FallbackToolCallbackResolver;
@@ -15,6 +16,8 @@ import com.sfc.ai.model.chat.message.LlmResponse;
 import com.sfc.ai.model.chat.payload.ChatPayload;
 import com.sfc.ai.model.chat.payload.DonePayload;
 import com.sfc.ai.model.chat.payload.TextPayload;
+import com.sfc.ai.model.chat.payload.UsageUpdatePayload;
+import com.sfc.ai.model.chat.session.AiTokenUsage;
 import com.sfc.ai.model.chat.session.AiTurnTerminal;
 import com.sfc.ai.service.AiConversationService;
 import com.sfc.common.model.UserPrincipal;
@@ -124,13 +127,21 @@ public class ChatRunner {
                 sessionContext.getConversationId(),
                 sessionContext.getTurnGroupTracker());
 
-        // 5. ChatClient 构造（接入 Spring AI Session 记忆；uid 用于写入 Session metadata 的 owner）
+        // 5. ChatClient 构造（接入 Spring AI Session 记忆与每步 LLM 调用的 Token 采集 Advisor）
+        TokenUsageAdvisor tokenUsageAdvisor = new TokenUsageAdvisor(ctx.adapter(), callUsage -> {
+            AiTokenUsage cumulative = sessionContext.getTurnUsageTracker().recordCallUsage(callUsage);
+            if (cumulative != null && !sessionContext.isStopped()) {
+                channel.send(LlmMessageType.USAGE_UPDATE, cumulative.toPayload());
+            }
+        });
         ChatClient chatClient = chatClientService.getChatClient(
                 ctx.provider(), ctx.model(), sessionContext.getConversationId(),
                 currentUser == null ? null : currentUser.getId(),
                 ctx.adapter(),
                 sfcToolCallingManager,
-                builder -> builder.defaultTools(allTools.toArray())
+                builder -> builder
+                        .defaultTools(allTools.toArray())
+                        .defaultAdvisors(tokenUsageAdvisor)
         );
 
         sessionContext.startChat(startTime, ctx.model().getModelId());
@@ -175,6 +186,7 @@ public class ChatRunner {
                         donePayload.setTime(terminal.durationMs());
                         donePayload.setStatus(terminal.status());
                         donePayload.setGroupDurations(terminal.groupDurations());
+                        donePayload.setUsage(UsageUpdatePayload.from(terminal.usage()));
                         channel.send(LlmMessageType.DONE, donePayload);
                     }
                 })

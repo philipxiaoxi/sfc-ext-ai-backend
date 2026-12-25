@@ -1,5 +1,6 @@
 package com.sfc.ai.model.vo;
 
+import com.sfc.ai.model.chat.payload.UsageUpdatePayload;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -77,6 +78,9 @@ public class HistoryMessageVo {
     /** 各连续思考/工具折叠组的耗时（毫秒，done），按发生顺序排列 */
     private List<Long> groupDurations;
 
+    /** 本轮 Token 用量与最新上下文快照（done），缺失时为 null */
+    private UsageUpdatePayload usage;
+
     public static HistoryMessageVo user(String content) {
         HistoryMessageVo vo = new HistoryMessageVo();
         vo.setRole(ROLE_USER);
@@ -105,15 +109,16 @@ public class HistoryMessageVo {
     /**
      * 创建一轮 AI 处理的结束记录。
      *
-     * @param status  轮次终态名称
-     * @param time    耗时（毫秒）
-     * @param modelId 模型标识
-     * @param reason  结束原因
+     * @param status         轮次终态名称
+     * @param time           耗时（毫秒）
+     * @param modelId        模型标识
+     * @param reason         结束原因
      * @param groupDurations 各连续思考/工具折叠组的耗时（毫秒）
+     * @param usage          本轮冻结的 Token 用量与最新上下文快照，缺失时可为 null
      * @return 历史结束记录
      */
     public static HistoryMessageVo done(String status, Long time, String modelId, String reason,
-                                        List<Long> groupDurations) {
+                                        List<Long> groupDurations, UsageUpdatePayload usage) {
         HistoryMessageVo vo = new HistoryMessageVo();
         vo.setRole(ROLE_DONE);
         vo.setStatus(status);
@@ -121,6 +126,7 @@ public class HistoryMessageVo {
         vo.setModelId(modelId);
         vo.setReason(reason);
         vo.setGroupDurations(groupDurations);
+        vo.setUsage(usage);
         return vo;
     }
 }

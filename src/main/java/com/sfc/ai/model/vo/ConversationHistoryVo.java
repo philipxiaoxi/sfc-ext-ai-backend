@@ -1,5 +1,6 @@
 package com.sfc.ai.model.vo;
 
+import com.sfc.ai.model.chat.payload.UsageUpdatePayload;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -22,4 +23,7 @@ public class ConversationHistoryVo {
 
     /** 历史消息列表（按发生顺序排列） */
     private List<HistoryMessageVo> messages;
+
+    /** 当前会话累计 Token 用量及最近一次上下文占用快照；无统计记录时为 null */
+    private UsageUpdatePayload usage;
 }

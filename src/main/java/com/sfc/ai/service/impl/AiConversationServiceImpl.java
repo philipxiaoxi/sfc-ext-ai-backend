@@ -1,5 +1,7 @@
 package com.sfc.ai.service.impl;
 
+import com.sfc.ai.model.chat.payload.UsageUpdatePayload;
+import com.sfc.ai.model.chat.session.AiTokenUsage;
 import com.sfc.ai.model.po.AiConversation;
 import com.sfc.ai.model.vo.ConversationHistoryVo;
 import com.sfc.ai.model.vo.HistoryMessageVo;
@@ -107,7 +109,29 @@ public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation
         vo.setConversationId(conversationId);
         vo.setTitle(conversation.getTitle());
         vo.setMessages(flattenMessages(events));
+        vo.setUsage(aggregateConversationUsage(events));
         return vo;
+    }
+
+    /**
+     * 聚合会话历史事件中所有轮次的 Token 用量，并取最后一次有效上下文占用快照。
+     *
+     * @param events 按日志顺序排列的会话事件列表
+     * @return 会话级汇总用量载荷；所有轮次均无用量记录时返回 null
+     */
+    private UsageUpdatePayload aggregateConversationUsage(List<SessionEvent> events) {
+        AiTokenUsage total = null;
+        for (SessionEvent event : events) {
+            if (event.hasMessage() || !AiTurnRecordService.TURN_FINISHED_EVENT.equals(event.getType())) {
+                continue;
+            }
+            AiTurnRecordService.ParsedTerminal terminal = AiTurnRecordService.parsePayload(event.getPayload());
+            if (terminal == null || terminal.usage() == null || !terminal.usage().hasUsage()) {
+                continue;
+            }
+            total = (total == null) ? terminal.usage() : total.accumulate(terminal.usage());
+        }
+        return UsageUpdatePayload.from(total);
     }
 
     /**
@@ -140,7 +164,8 @@ public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation
                     if (terminal != null) {
                         result.add(HistoryMessageVo.done(
                                 terminal.status().name(), terminal.time(),
-                                terminal.modelId(), terminal.reason(), terminal.groupDurations()));
+                                terminal.modelId(), terminal.reason(), terminal.groupDurations(),
+                                UsageUpdatePayload.from(terminal.usage())));
                     }
                 }
                 continue;

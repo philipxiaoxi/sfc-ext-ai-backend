@@ -5,9 +5,11 @@ import com.sfc.ai.model.po.LlmProvider;
 import org.jspecify.annotations.Nullable;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatModel;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * LLM 聊天模型适配器接口。
@@ -81,5 +83,42 @@ public interface LlmChatAdapter {
      */
     default List<Message> preprocessMessages(List<Message> messages) {
         return messages;
+    }
+
+    /**
+     * 从模型响应的 {@link Usage} 中提取缓存命中的输入 token 数。
+     * <p>
+     * 默认优先读取 Spring AI 标准的 {@link Usage#getCacheReadInputTokens()}；
+     * 若未填充且 {@code nativeUsage} 为通用 {@link Map}，则回退检查常见的
+     * {@code prompt_tokens_details.cached_tokens} 与 {@code prompt_cache_hit_tokens} 字段。
+     * 各厂商适配器可按自身原生对象类型重写扩展。
+     *
+     * @param usage Spring AI 用量对象，可为 null
+     * @return 缓存命中的输入 token 数，无法确定时返回 null
+     */
+    @Nullable
+    default Long extractCachedInputTokens(@Nullable Usage usage) {
+        if (usage == null) {
+            return null;
+        }
+        Long cached = usage.getCacheReadInputTokens();
+        if (cached != null) {
+            return Math.max(0L, cached);
+        }
+        Object nativeUsage = usage.getNativeUsage();
+        if (nativeUsage instanceof Map<?, ?> map) {
+            Object details = map.get("prompt_tokens_details");
+            if (details instanceof Map<?, ?> detailsMap) {
+                Object cachedVal = detailsMap.get("cached_tokens");
+                if (cachedVal instanceof Number num) {
+                    return Math.max(0L, num.longValue());
+                }
+            }
+            Object hitVal = map.get("prompt_cache_hit_tokens");
+            if (hitVal instanceof Number num) {
+                return Math.max(0L, num.longValue());
+            }
+        }
+        return null;
     }
 }

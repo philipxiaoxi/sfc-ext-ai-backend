@@ -17,6 +17,7 @@ import com.sfc.ai.model.chat.payload.StartSessionPayload;
 import com.sfc.ai.model.chat.payload.SwitchModePayload;
 import com.sfc.ai.model.chat.payload.TextPayload;
 import com.sfc.ai.model.chat.payload.ToolCallAckPayload;
+import com.sfc.ai.model.chat.payload.UsageUpdatePayload;
 import com.sfc.ai.model.chat.message.UserRequest;
 import com.sfc.ai.model.chat.session.AiTurnTerminal;
 import com.sfc.ai.model.po.AiConversation;
@@ -377,6 +378,7 @@ public class AgentExecutor {
             donePayload.setTime(terminal.durationMs());
             donePayload.setStatus(terminal.status());
             donePayload.setGroupDurations(terminal.groupDurations());
+            donePayload.setUsage(UsageUpdatePayload.from(terminal.usage()));
             channel.send(LlmMessageType.DONE, donePayload);
         }
     }

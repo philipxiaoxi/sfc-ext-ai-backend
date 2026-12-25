@@ -2,6 +2,7 @@ package com.sfc.ai.core;
 
 import com.sfc.ai.constant.AiTurnStatus;
 import com.sfc.ai.core.session.AiTurnGroupTracker;
+import com.sfc.ai.core.session.AiTurnUsageTracker;
 import com.sfc.ai.model.chat.session.AiTurnTerminal;
 import com.sfc.ai.model.chat.session.ChatSession;
 import com.sfc.common.model.UserPrincipal;
@@ -53,6 +54,12 @@ public class SessionContext {
     @Getter
     private final AiTurnGroupTracker turnGroupTracker = new AiTurnGroupTracker();
 
+    /**
+     * 当前轮次的 Token 用量累计跟踪器，按连接复用并在每轮开始时重置。
+     */
+    @Getter
+    private final AiTurnUsageTracker turnUsageTracker = new AiTurnUsageTracker();
+
     // ── 会话生命周期 ──
 
     /**
@@ -102,6 +109,7 @@ public class SessionContext {
         chatStartedAt = startedAt;
         chatModelId = modelId;
         turnGroupTracker.reset();
+        turnUsageTracker.reset();
         turnActive.set(true);
     }
 
@@ -135,7 +143,8 @@ public class SessionContext {
         }
         long now = System.currentTimeMillis();
         long durationMs = Math.max(0, now - chatStartedAt);
-        return new AiTurnTerminal(status, durationMs, chatModelId, reason, turnGroupTracker.finish(now));
+        return new AiTurnTerminal(status, durationMs, chatModelId, reason,
+                turnGroupTracker.finish(now), turnUsageTracker.finish());
     }
 
     // ── 统一资源释放 ──
