@@ -5,6 +5,7 @@ import com.sfc.ai.constant.LlmMessageType;
 import com.sfc.ai.core.adapter.LlmChatAdapter;
 import com.sfc.ai.core.advisor.TokenUsageAdvisor;
 import com.sfc.ai.core.channel.MessageChannel;
+import com.sfc.ai.core.mcp.McpClientManager;
 import com.sfc.ai.core.session.AiTurnRecordService;
 import com.sfc.ai.core.tool.FallbackToolCallbackResolver;
 import com.sfc.ai.core.tool.PendingApproval;
@@ -59,6 +60,7 @@ public class ChatRunner {
     private final SensitiveToolRegistry sensitiveToolRegistry;
     private final AiConversationService aiConversationService;
     private final AiTurnRecordService turnRecordService;
+    private final McpClientManager mcpClientManager;
 
     /**
      * 执行一次 CHAT 请求的全流程。
@@ -118,6 +120,17 @@ public class ChatRunner {
         List<ToolCallback> allTools = new ArrayList<>();
         allTools.addAll(registeredTools.values());
         allTools.addAll(toolProvider.allToolCallbacks());
+        // 4.1 加载当前用户已启用的 MCP 服务工具（单个 MCP 故障降级跳过并通知前端）
+        if (currentUser != null && currentUser.getId() != null) {
+            McpClientManager.McpToolResolutionResult mcpResult =
+                    mcpClientManager.resolveToolsForUser(currentUser);
+            allTools.addAll(mcpResult.callbacks());
+            for (String warning : mcpResult.warnings()) {
+                TextPayload notice = new TextPayload();
+                notice.setContent(warning);
+                channel.send(LlmMessageType.SYSTEM_NOTICE, notice);
+            }
+        }
         SfcToolCallingManager sfcToolCallingManager = new SfcToolCallingManager(
                 new FallbackToolCallbackResolver(),
                 DefaultToolExecutionExceptionProcessor.builder().build(),

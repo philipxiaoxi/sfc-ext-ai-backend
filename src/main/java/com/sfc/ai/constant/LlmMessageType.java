@@ -40,6 +40,9 @@ public enum LlmMessageType {
     /** 授权模式切换确认 */
     MODE_SWITCHED,
 
+    /** 通用系统提示（如单个 MCP 服务连接降级跳过通知，不中断当前对话轮次） */
+    SYSTEM_NOTICE,
+
     /** 错误 */
     ERROR
 }

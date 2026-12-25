@@ -20,6 +20,26 @@
     ]
   },
   {
+    "name": "mcp-server",
+    "title": "MCP服务",
+    "nodes": [
+      {
+        "nodes": [
+          {
+            "name": "mcp-server-manager",
+            "title": "MCP服务管理",
+            "inputType": "template",
+            "template": "mcp-server-manager",
+            "defaultValue": "",
+            "params": {
+              "uid": 0
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
     "name": "sensitive-tool-call",
     "title": "敏感工具调用",
     "nodes": [

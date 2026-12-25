@@ -115,6 +115,11 @@
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-client-chat</artifactId>
         </dependency>
+        <!-- MCP 客户端核心支持（不含自动配置，由本服务按用户配置动态构造客户端） -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-mcp</artifactId>
+        </dependency>
         <!-- WebClient 运行期依赖（spring-ai-deepseek 需要；本服务是 Servlet 应用，只需要 WebClient 这一块） -->
         <dependency>
             <groupId>org.springframework</groupId>

@@ -1,5 +1,6 @@
 package com.sfc.ai;
 
+import com.sfc.ai.config.AiMcpProperties;
 import com.sfc.ai.config.AiWebSocketConfig;
 import com.sfc.ai.controller.*;
 import com.sfc.ai.core.AgentExecutorFactory;
@@ -10,9 +11,13 @@ import com.sfc.ai.core.LlmResolver;
 import com.sfc.ai.core.adapter.DeepSeekChatAdapter;
 import com.sfc.ai.core.adapter.LlmChatAdapterRegistry;
 import com.sfc.ai.core.adapter.OpenAiChatAdapter;
+import com.sfc.ai.core.mcp.McpClientManager;
+import com.sfc.ai.core.mcp.McpSecurityValidator;
 import com.sfc.ai.core.session.AiTurnRecordService;
 import com.sfc.ai.core.session.SessionToolCallCompensator;
 import com.sfc.ai.service.impl.AiConversationServiceImpl;
+import com.sfc.ai.service.impl.AiMcpServerServiceImpl;
+import com.sfc.ai.service.impl.AiUserMcpPreferenceServiceImpl;
 import com.sfc.ai.service.impl.LlmModelServiceImpl;
 import com.sfc.ai.service.impl.LlmProviderServiceImpl;
 import com.sfc.ai.service.impl.SensitiveToolCallRecordServiceImpl;
@@ -21,6 +26,7 @@ import com.sfc.ai.core.tool.ToolProvider;
 import com.sfc.ai.tool.CommonTools;
 import com.sfc.ai.tool.NetDiskTools;
 import com.sfc.ai.tool.TextSearchTools;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 
@@ -37,12 +43,18 @@ import org.springframework.context.annotation.Import;
  * 该文件已随「去插件化」删除）。</p>
  */
 @Configuration
+@EnableConfigurationProperties(AiMcpProperties.class)
 @Import({
         LlmProviderController.class,
         LlmModelController.class,
         LlmProviderServiceImpl.class,
         LlmModelServiceImpl.class,
         LlmQueryController.class,
+        AiMcpServerController.class,
+        AiMcpServerServiceImpl.class,
+        AiUserMcpPreferenceServiceImpl.class,
+        McpSecurityValidator.class,
+        McpClientManager.class,
         ChatClientService.class,
         AiWebSocketConfig.class,
         AgentExecutorFactory.class,

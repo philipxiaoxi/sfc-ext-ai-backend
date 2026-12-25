@@ -80,6 +80,18 @@ spring:
 sfc:
   internal:
     key: ${SFC_INTERNAL_KEY:}
+  ai:
+    mcp:
+      # 是否允许普通用户配置指向私网 / 环回地址的远程 MCP 服务（管理员公共 MCP 不受限）
+      allow-private-network: ${SFC_AI_MCP_ALLOW_PRIVATE_NETWORK:false}
+      # MCP 默认请求与初始化超时（秒）
+      default-timeout-seconds: ${SFC_AI_MCP_DEFAULT_TIMEOUT_SECONDS:30}
+      # 允许用户配置的最大超时（秒）
+      max-timeout-seconds: ${SFC_AI_MCP_MAX_TIMEOUT_SECONDS:120}
+      # MCP 客户端连接池空闲回收时间（秒）
+      client-idle-ttl-seconds: ${SFC_AI_MCP_CLIENT_IDLE_TTL_SECONDS:600}
+      # 单个普通用户最多可创建的个人 MCP 数量
+      max-personal-servers-per-user: ${SFC_AI_MCP_MAX_PERSONAL_SERVERS:20}
 
 logging:
   level:
