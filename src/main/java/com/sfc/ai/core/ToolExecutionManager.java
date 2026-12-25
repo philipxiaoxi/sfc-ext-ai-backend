@@ -73,16 +73,42 @@ public class ToolExecutionManager {
     private final ConcurrentHashMap<String, CompletableFuture<String>> pendingToolCalls = new ConcurrentHashMap<>();
     private final ExecutorService toolExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
+    /** 默认允许通过 WebSocket 直接下发的工具参数/结果最大字符数 */
+    public static final int DEFAULT_MAX_TOOL_PAYLOAD_LENGTH = 4096;
+
     /** 敏感工具调用记录服务 */
     private final SensitiveToolCallRecordService recordService;
 
+    /** WebSocket 下发工具调用消息时允许携带的参数与结果最大字符数 */
+    private final int maxToolPayloadLength;
+
     /**
-     * 构造工具执行管理器。
+     * 构造工具执行管理器（使用默认长度阈值 {@link #DEFAULT_MAX_TOOL_PAYLOAD_LENGTH}）。
      *
      * @param recordService 敏感工具调用记录服务，用于记录 LLM 发起的敏感工具调用
      */
     public ToolExecutionManager(SensitiveToolCallRecordService recordService) {
+        this(recordService, DEFAULT_MAX_TOOL_PAYLOAD_LENGTH);
+    }
+
+    /**
+     * 构造工具执行管理器。
+     *
+     * @param recordService        敏感工具调用记录服务，用于记录 LLM 发起的敏感工具调用
+     * @param maxToolPayloadLength 允许通过 WebSocket 直接下发的工具参数/结果最大字符数（小于等于 0 时回退默认值）
+     */
+    public ToolExecutionManager(SensitiveToolCallRecordService recordService, int maxToolPayloadLength) {
         this.recordService = recordService;
+        this.maxToolPayloadLength = maxToolPayloadLength > 0 ? maxToolPayloadLength : DEFAULT_MAX_TOOL_PAYLOAD_LENGTH;
+    }
+
+    /**
+     * 获取当前配置的 WebSocket 工具参数/结果最大字符数阈值。
+     *
+     * @return 最大字符数阈值
+     */
+    public int getMaxToolPayloadLength() {
+        return maxToolPayloadLength;
     }
 
     /**
@@ -165,13 +191,13 @@ public class ToolExecutionManager {
             Boolean decision = awaitApproval(pending, toolCallId);
             if (decision == null) {
                 if (announcedToolCalls.remove(toolCallId) != null) {
-                    notifyEnd(channel, toolCallId, toolName, null, ToolCallStatus.CANCELLED, "工具调用已被取消");
+                    notifyEnd(channel, toolCallId, toolName, toolInput, null, ToolCallStatus.CANCELLED, "工具调用已被取消");
                 }
                 return "工具调用已被用户中断取消。";
             }
             if (!decision) {
                 if (announcedToolCalls.remove(toolCallId) != null) {
-                    notifyEnd(channel, toolCallId, toolName, null, ToolCallStatus.CANCELLED, "用户拒绝了操作");
+                    notifyEnd(channel, toolCallId, toolName, toolInput, null, ToolCallStatus.CANCELLED, "用户拒绝了操作");
                 }
                 recordSensitiveCall(user, conversationId, toolName, arguments, purpose,
                         SensitiveToolCallStatus.REJECTED, false, null);
@@ -202,7 +228,7 @@ public class ToolExecutionManager {
             String result = future.get();
             if (announcedToolCalls.remove(toolCallId) != null) {
                 runningToolCalls.remove(toolCallId);
-                notifyEnd(channel, toolCallId, toolName, result, ToolCallStatus.SUCCESS, null);
+                notifyEnd(channel, toolCallId, toolName, toolInput, result, ToolCallStatus.SUCCESS, null);
                 if (isSensitive) {
                     recordSensitiveCall(user, conversationId, toolName, arguments, purpose,
                             approvedByUser ? SensitiveToolCallStatus.APPROVED_EXECUTED : SensitiveToolCallStatus.AUTO_EXECUTED,
@@ -226,7 +252,7 @@ public class ToolExecutionManager {
                 runningToolCalls.remove(toolCallId);
                 Throwable cause = e.getCause();
                 String errorMessage = cause != null ? cause.getMessage() : e.getMessage();
-                notifyEnd(channel, toolCallId, toolName, null, ToolCallStatus.ERROR, errorMessage);
+                notifyEnd(channel, toolCallId, toolName, toolInput, null, ToolCallStatus.ERROR, errorMessage);
                 if (isSensitive) {
                     recordSensitiveCall(user, conversationId, toolName, arguments, purpose,
                             approvedByUser ? SensitiveToolCallStatus.APPROVED_EXECUTED : SensitiveToolCallStatus.AUTO_EXECUTED,
@@ -337,12 +363,23 @@ public class ToolExecutionManager {
         toolExecutor.shutdownNow();
     }
 
-    private static void notifyEnd(MessageChannel channel, String toolCallId, String toolName,
-                                   String result, ToolCallStatus status, String errorMessage) {
+    private void notifyEnd(MessageChannel channel, String toolCallId, String toolName,
+                           String toolInput, String result, ToolCallStatus status, String errorMessage) {
         ToolCallEndPayload payload = new ToolCallEndPayload();
         payload.setId(toolCallId);
         payload.setName(toolName);
-        payload.setResult(result);
+        int argsLength = toolInput != null ? toolInput.length() : 0;
+        int resultLength = result != null ? result.length() : 0;
+        if (result != null && argsLength + resultLength > maxToolPayloadLength) {
+            // 参数与结果总长度超出 WebSocket 安全阈值时置空 result 并打标记，避免触发单帧大小上限
+            payload.setResult(null);
+            payload.setResultTooLarge(true);
+            log.debug("工具调用参数与结果总长过大已省略结果下发 id: {} name: {} argsLen: {} resultLen: {} limit: {}",
+                    toolCallId, toolName, argsLength, resultLength, maxToolPayloadLength);
+        } else {
+            payload.setResult(result);
+            payload.setResultTooLarge(false);
+        }
         payload.setStatus(status);
         payload.setErrorMessage(errorMessage);
         channel.send(LlmMessageType.TOOL_CALL_END, payload);

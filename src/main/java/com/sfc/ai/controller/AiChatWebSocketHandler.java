@@ -3,9 +3,11 @@ package com.sfc.ai.controller;
 import com.sfc.ai.core.AgentExecutor;
 import com.sfc.ai.core.AgentExecutorConfig;
 import com.sfc.ai.core.AgentExecutorFactory;
+import com.sfc.ai.core.ToolExecutionManager;
 import com.sfc.ai.core.channel.WebSocketMessageChannel;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.NonNull;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
@@ -30,6 +32,10 @@ public class AiChatWebSocketHandler extends TextWebSocketHandler {
 
     private final AgentExecutorFactory agentExecutorFactory;
 
+    /** WebSocket 下发工具调用消息时允许携带的参数与结果最大字符数 */
+    @Value("${sfc.ai.websocket.max-tool-payload-length:" + ToolExecutionManager.DEFAULT_MAX_TOOL_PAYLOAD_LENGTH + "}")
+    private int maxToolPayloadLength = ToolExecutionManager.DEFAULT_MAX_TOOL_PAYLOAD_LENGTH;
+
     public AiChatWebSocketHandler(AgentExecutorFactory agentExecutorFactory) {
         this.agentExecutorFactory = agentExecutorFactory;
     }
@@ -40,6 +46,7 @@ public class AiChatWebSocketHandler extends TextWebSocketHandler {
         WebSocketMessageChannel channel = new WebSocketMessageChannel(session);
         AgentExecutorConfig config = new AgentExecutorConfig();
         config.setAutoGenerateTitle(true);
+        config.setMaxToolPayloadLength(maxToolPayloadLength);
         AgentExecutor executor = agentExecutorFactory.create(channel, config);
         executor.start();
         session.getAttributes().put(CHANNEL_KEY, channel);

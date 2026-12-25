@@ -224,7 +224,18 @@ public class SfcToolCallingManager implements ToolCallingManager {
             ToolCallStartPayload payload = new ToolCallStartPayload();
             payload.setId(toolCall.id());
             payload.setName(toolCall.name());
-            payload.setArguments(toolCall.arguments());
+            String arguments = toolCall.arguments();
+            int maxLength = executionManager.getMaxToolPayloadLength();
+            if (arguments != null && arguments.length() > maxLength) {
+                // 输入参数超出 WebSocket 安全长度阈值时置空并打标记，避免触发单帧大小上限
+                payload.setArguments(null);
+                payload.setArgumentsTooLarge(true);
+                log.debug("工具调用参数过大已省略下发 id: {} name: {} length: {} limit: {}",
+                        toolCall.id(), toolCall.name(), arguments.length(), maxLength);
+            } else {
+                payload.setArguments(arguments);
+                payload.setArgumentsTooLarge(false);
+            }
             channel.send(LlmMessageType.TOOL_CALL_START, payload);
             log.debug("工具调用开始 id: {} name: {}", toolCall.id(), toolCall.name());
         }

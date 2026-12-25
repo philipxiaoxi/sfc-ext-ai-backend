@@ -3,6 +3,7 @@ package com.sfc.ai.controller;
 import com.sfc.ai.identity.SfcCurrentUserSupport;
 import com.sfc.ai.model.po.AiConversation;
 import com.sfc.ai.model.vo.ConversationHistoryVo;
+import com.sfc.ai.model.vo.ToolCallDetailVo;
 import com.sfc.ai.service.AiConversationService;
 import com.sfc.cloud.data.validation.SfcUIDValidator;
 import com.sfc.common.constant.SfcCommonError;
@@ -52,6 +53,27 @@ public class AiConversationController {
         }
         validateConversationReadAccess(conversation);
         return SfcJsonResult.getInstance(aiConversationService.getConversationMessages(conversationId));
+    }
+
+    /**
+     * 按会话 ID 与工具调用 ID 查询单次工具调用的完整详情（输入参数与执行结果）。
+     * <p>
+     * 当 WebSocket 下发的 {@code TOOL_CALL_START} 或 {@code TOOL_CALL_END} 因体积过大而省略
+     * {@code arguments} 或 {@code result} 字段时，前端可通过本接口按需拉取完整内容。
+     *
+     * @param conversationId 会话 ID（对应 WebSocket 协议的 sessionId）
+     * @param toolCallId     工具调用 ID
+     * @return 工具调用完整详情 VO
+     */
+    @GetMapping("toolDetail")
+    public SfcJsonResult<ToolCallDetailVo> getToolDetail(@RequestParam String conversationId,
+                                                         @RequestParam String toolCallId) {
+        AiConversation conversation = aiConversationService.findByConversationId(conversationId);
+        if (conversation == null) {
+            throw new SfcJsonException("会话不存在");
+        }
+        validateConversationReadAccess(conversation);
+        return SfcJsonResult.getInstance(aiConversationService.getToolCallDetail(conversationId, toolCallId));
     }
 
     /**

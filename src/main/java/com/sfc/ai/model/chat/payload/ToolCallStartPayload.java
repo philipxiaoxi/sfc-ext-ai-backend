@@ -18,7 +18,13 @@ public class ToolCallStartPayload {
     private String name;
 
     /**
-     * 工具参数（JSON 格式）
+     * 工具参数（JSON 格式，未超出单条消息大小上限时有值）
      */
     private String arguments;
+
+    /**
+     * 工具输入参数是否因体积过大而未通过 WebSocket 下发。
+     * 为 true 时 {@link #arguments} 会被置空，客户端需按会话 ID 与工具调用 ID 调用详情接口获取完整内容。
+     */
+    private boolean argumentsTooLarge;
 }

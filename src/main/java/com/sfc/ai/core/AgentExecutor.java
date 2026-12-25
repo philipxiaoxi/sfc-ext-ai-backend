@@ -118,7 +118,7 @@ public class AgentExecutor {
         this.aiConversationService = aiConversationService;
         this.config = config;
         this.sensitiveToolRegistry = sensitiveToolRegistry;
-        this.toolExecutionManager = new ToolExecutionManager(recordService);
+        this.toolExecutionManager = new ToolExecutionManager(recordService, config.getMaxToolPayloadLength());
     }
 
     /**

@@ -5,6 +5,7 @@ import com.sfc.ai.model.chat.session.AiTokenUsage;
 import com.sfc.ai.model.po.AiConversation;
 import com.sfc.ai.model.vo.ConversationHistoryVo;
 import com.sfc.ai.model.vo.HistoryMessageVo;
+import com.sfc.ai.model.vo.ToolCallDetailVo;
 import com.sfc.ai.repo.AiConversationRepo;
 import com.sfc.ai.service.AiConversationService;
 import com.sfc.ai.core.session.AiTurnRecordService;
@@ -111,6 +112,53 @@ public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation
         vo.setMessages(flattenMessages(events));
         vo.setUsage(aggregateConversationUsage(events));
         return vo;
+    }
+
+    @Override
+    public ToolCallDetailVo getToolCallDetail(String conversationId, String toolCallId) {
+        if (!SfcStringUtils.hasText(conversationId) || !SfcStringUtils.hasText(toolCallId)) {
+            throw new SfcJsonException("会话 ID 与工具调用 ID 不能为空");
+        }
+        List<SessionEvent> events = sessionService.getEvents(conversationId,
+                EventFilter.builder()
+                        .eventTypes(Set.of(EventType.MESSAGE))
+                        .excludeSynthetic(true)
+                        .build());
+
+        ToolCallDetailVo detail = new ToolCallDetailVo();
+        detail.setToolCallId(toolCallId);
+        boolean found = false;
+
+        // 遍历原始消息事件，分别从 ASSISTANT ToolCall 收集参数、从 TOOL Response 收集结果
+        for (SessionEvent event : events) {
+            if (!event.hasMessage()) {
+                continue;
+            }
+            Message message = event.getMessage();
+            if (message instanceof AssistantMessage assistantMessage) {
+                for (AssistantMessage.ToolCall toolCall : assistantMessage.getToolCalls()) {
+                    if (Objects.equals(toolCallId, toolCall.id())) {
+                        detail.setToolName(toolCall.name());
+                        detail.setArguments(toolCall.arguments());
+                        found = true;
+                    }
+                }
+            } else if (message instanceof ToolResponseMessage toolResponseMessage) {
+                for (ToolResponseMessage.ToolResponse response : toolResponseMessage.getResponses()) {
+                    if (Objects.equals(toolCallId, response.id())) {
+                        if (!SfcStringUtils.hasText(detail.getToolName())) {
+                            detail.setToolName(response.name());
+                        }
+                        detail.setResult(toJson(response.responseData()));
+                        found = true;
+                    }
+                }
+            }
+        }
+        if (!found) {
+            throw new SfcJsonException("未找到对应的工具调用记录，可能尚未保存完成，请稍后重试");
+        }
+        return detail;
     }
 
     /**

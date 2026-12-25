@@ -18,9 +18,15 @@ public class ToolCallEndPayload {
     private String name;
 
     /**
-     * 工具执行结果（{@link ToolCallStatus#SUCCESS} 时有值）
+     * 工具执行结果（{@link ToolCallStatus#SUCCESS} 且未超出单条消息大小上限时有值）
      */
     private String result;
+
+    /**
+     * 工具执行结果是否因体积过大而未通过 WebSocket 下发。
+     * 为 true 时 {@link #result} 会被置空，客户端需按会话 ID 与工具调用 ID 调用查询接口获取完整结果。
+     */
+    private boolean resultTooLarge;
 
     /**
      * 工具调用执行状态：SUCCESS / ERROR / CANCELLED

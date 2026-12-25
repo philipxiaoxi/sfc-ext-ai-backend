@@ -2,6 +2,7 @@ package com.sfc.ai.service;
 
 import com.sfc.ai.model.po.AiConversation;
 import com.sfc.ai.model.vo.ConversationHistoryVo;
+import com.sfc.ai.model.vo.ToolCallDetailVo;
 import com.sfc.cloud.data.service.SfcCrudService;
 import com.sfc.common.exception.SfcJsonException;
 
@@ -77,4 +78,14 @@ public interface AiConversationService extends SfcCrudService<AiConversation> {
      * @throws SfcJsonException 若会话目录记录不存在
      */
     ConversationHistoryVo getConversationMessages(String conversationId);
+
+    /**
+     * 按会话 ID 与工具调用 ID 查询单次工具调用的完整详情（输入参数与执行结果）。
+     *
+     * @param conversationId 会话 ID
+     * @param toolCallId     工具调用 ID
+     * @return 工具调用详情 VO
+     * @throws SfcJsonException 若会话不存在或未找到对应的工具调用记录
+     */
+    ToolCallDetailVo getToolCallDetail(String conversationId, String toolCallId);
 }
