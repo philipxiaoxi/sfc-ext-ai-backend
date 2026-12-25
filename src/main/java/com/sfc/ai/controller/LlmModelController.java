@@ -2,7 +2,9 @@ package com.sfc.ai.controller;
 
 import com.sfc.ai.identity.SfcCurrentUserSupport;
 import com.sfc.ai.model.po.LlmModel;
+import com.sfc.ai.model.po.LlmProvider;
 import com.sfc.ai.service.LlmModelService;
+import com.sfc.ai.service.LlmProviderService;
 import com.sfc.common.constant.SfcCommonError;
 import com.sfc.common.exception.SfcJsonException;
 import com.sfc.common.model.json.SfcJsonResult;
@@ -20,16 +22,33 @@ public class LlmModelController {
     @Autowired
     private LlmModelService llmModelService;
 
+    @Autowired
+    private LlmProviderService llmProviderService;
+
     /**
-     * 查询当前用户的模型列表，可按提供商 ID 过滤
+     * 查询模型列表，可按提供商 ID 或用户 ID 过滤；公共（uid=0）或他人配置仅限管理员查询。
+     *
+     * @param providerId 可选，提供商 ID
+     * @param uid        可选，用户 ID（未传且未传 providerId 时默认取当前登录用户）
+     * @return 模型列表
      */
     @GetMapping("list")
-    public SfcJsonResult<?> list(@RequestParam(required = false) Long providerId) {
-        Long uid = SfcCurrentUserSupport.getCurrentUid();
+    public SfcJsonResult<?> list(@RequestParam(required = false) Long providerId,
+                                 @RequestParam(required = false) Long uid) {
         if (providerId != null) {
+            LlmProvider provider = llmProviderService.findById(providerId);
+            if (provider == null) {
+                throw new SfcJsonException(SfcCommonError.RESOURCE_NOT_FOUND);
+            }
+            SfcUIDValidator.validateWithException(provider.getUid(), true);
             return SfcJsonResult.getInstance(llmModelService.findByProviderId(providerId));
         }
-        return SfcJsonResult.getInstance(llmModelService.findByUid(uid));
+        Long targetUid = uid != null ? uid : SfcCurrentUserSupport.getCurrentUid();
+        if (targetUid == null) {
+            throw new SfcJsonException(SfcCommonError.SYSTEM_FORBIDDEN);
+        }
+        SfcUIDValidator.validateWithException(targetUid, true);
+        return SfcJsonResult.getInstance(llmModelService.findByUid(targetUid));
     }
 
     /**
@@ -48,18 +67,37 @@ public class LlmModelController {
     }
 
     /**
-     * 新增或修改模型
+     * 新增或修改模型。
+     * 若关联了有效提供商，则校验该提供商写权限并将模型 uid 与提供商对齐；公共（uid=0）仅限管理员写入。
+     *
+     * @param model 模型实体
+     * @return 保存后的模型实体
      */
     @PostMapping("save")
     public SfcJsonResult<?> save(@RequestBody LlmModel model) {
         if (model.getId() != null) {
             LlmModel existing = llmModelService.findById(model.getId());
-            if (existing != null) {
-                SfcUIDValidator.validateWithException(existing.getUid(), true);
+            if (existing == null) {
+                throw new SfcJsonException(SfcCommonError.RESOURCE_NOT_FOUND);
             }
+            SfcUIDValidator.validateWithException(existing.getUid(), true);
         }
-        if (model.getUid() == null) {
-            model.setUid(SfcCurrentUserSupport.getCurrentUid());
+        Long providerId = model.getLlmProviderId();
+        if (providerId != null && providerId != 0L) {
+            LlmProvider provider = llmProviderService.findById(providerId);
+            if (provider == null) {
+                throw new SfcJsonException(SfcCommonError.RESOURCE_NOT_FOUND);
+            }
+            SfcUIDValidator.validateWithException(provider.getUid(), true);
+            model.setUid(provider.getUid());
+        } else {
+            if (model.getUid() == null) {
+                model.setUid(SfcCurrentUserSupport.getCurrentUid());
+            }
+            if (model.getUid() == null) {
+                throw new SfcJsonException(SfcCommonError.SYSTEM_FORBIDDEN);
+            }
+            SfcUIDValidator.validateWithException(model.getUid(), true);
         }
         llmModelService.save(model);
         return SfcJsonResult.getInstance(model);
@@ -79,10 +117,19 @@ public class LlmModelController {
     }
 
     /**
-     * 根据提供商 ID 删除所有关联模型
+     * 根据提供商 ID 删除所有关联模型。
+     * 删除前校验目标提供商的写权限，公共（uid=0）仅限管理员操作。
+     *
+     * @param providerId 提供商 ID
+     * @return 操作结果
      */
     @PostMapping("deleteByProviderId")
     public SfcJsonResult<?> deleteByProviderId(@RequestParam Long providerId) {
+        LlmProvider provider = llmProviderService.findById(providerId);
+        if (provider == null) {
+            throw new SfcJsonException(SfcCommonError.RESOURCE_NOT_FOUND);
+        }
+        SfcUIDValidator.validateWithException(provider.getUid(), true);
         llmModelService.deleteByProviderId(providerId);
         return SfcJsonResult.emptySuccess();
     }

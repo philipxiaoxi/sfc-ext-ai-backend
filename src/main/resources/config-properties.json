@@ -10,7 +10,10 @@
             "title": "LLM提供商管理",
             "inputType": "template",
             "template": "llm-provider-manager",
-            "defaultValue": ""
+            "defaultValue": "",
+            "params": {
+              "uid": 0
+            }
           }
         ]
       }

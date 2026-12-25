@@ -17,6 +17,11 @@ public class ProviderVo {
     private Long id;
 
     /**
+     * 所属用户 ID（0 表示公共提供商）
+     */
+    private Long uid;
+
+    /**
      * 提供商名称
      */
     private String name;
@@ -35,6 +40,7 @@ public class ProviderVo {
     public static ProviderVo from(LlmProvider provider) {
         ProviderVo vo = new ProviderVo();
         vo.setId(provider.getId());
+        vo.setUid(provider.getUid());
         vo.setName(provider.getName());
         vo.setAdapter(provider.getAdapter());
         return vo;
