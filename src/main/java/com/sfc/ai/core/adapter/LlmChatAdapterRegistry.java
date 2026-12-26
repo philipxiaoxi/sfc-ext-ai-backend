@@ -68,7 +68,12 @@ public class LlmChatAdapterRegistry {
      */
     public List<AdapterInfo> listAdapters() {
         return adapterMap.values().stream()
-                .map(a -> new AdapterInfo(a.getId(), a.getName(), a.getIcon()))
+                .map(a -> new AdapterInfo(
+                        a.getId(),
+                        a.getName(),
+                        a.getIcon(),
+                        a.getDefaultConfig() != null ? a.getDefaultConfig() : new AdapterDefaultConfig()
+                ))
                 .toList();
     }
 }

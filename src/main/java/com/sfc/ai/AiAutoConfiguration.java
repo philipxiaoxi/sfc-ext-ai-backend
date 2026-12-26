@@ -1,6 +1,7 @@
 package com.sfc.ai;
 
 import com.sfc.ai.config.AiMcpProperties;
+import com.sfc.ai.config.AiLlmProperties;
 import com.sfc.ai.config.AiWebSocketConfig;
 import com.sfc.ai.controller.*;
 import com.sfc.ai.core.AgentExecutorFactory;
@@ -13,6 +14,10 @@ import com.sfc.ai.core.adapter.LlmChatAdapterRegistry;
 import com.sfc.ai.core.adapter.OpenAiChatAdapter;
 import com.sfc.ai.core.mcp.McpClientManager;
 import com.sfc.ai.core.mcp.McpSecurityValidator;
+import com.sfc.ai.core.llm.LlmModelDiscoveryService;
+import com.sfc.ai.core.llm.LlmModelListClient;
+import com.sfc.ai.core.llm.LlmModelMetadataCacheService;
+import com.sfc.ai.core.llm.OpenRouterModelMetadataClient;
 import com.sfc.ai.core.session.AiTurnRecordService;
 import com.sfc.ai.core.session.SessionToolCallCompensator;
 import com.sfc.ai.service.impl.AiConversationServiceImpl;
@@ -33,7 +38,7 @@ import org.springframework.context.annotation.Import;
 /**
  * AI 服务的装配中枢。
  *
- * <p><b>为什么保留 {@code @Import} 这种显式清单形式：</b>被导入的这 26 个类里，大部分
+ * <p><b>为什么保留 {@code @Import} 这种显式清单形式：</b>被导入的这些类里，大部分
  * （Service 实现、核心组件、Tool）并没有 {@code @Service}/{@code @Component} 等构造型注解，
  * 插件期是靠这里的显式 {@code @Import} 装配的。迁移为微服务后<b>刻意不改写为组件扫描</b>，
  * 以保证 Bean 集合与插件期逐字一致、不产生装配漂移。</p>
@@ -43,12 +48,16 @@ import org.springframework.context.annotation.Import;
  * 该文件已随「去插件化」删除）。</p>
  */
 @Configuration
-@EnableConfigurationProperties(AiMcpProperties.class)
+@EnableConfigurationProperties({AiMcpProperties.class, AiLlmProperties.class})
 @Import({
         LlmProviderController.class,
         LlmModelController.class,
         LlmProviderServiceImpl.class,
         LlmModelServiceImpl.class,
+        LlmModelListClient.class,
+        OpenRouterModelMetadataClient.class,
+        LlmModelMetadataCacheService.class,
+        LlmModelDiscoveryService.class,
         LlmQueryController.class,
         AiMcpServerController.class,
         AiMcpServerServiceImpl.class,

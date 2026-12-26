@@ -51,6 +51,17 @@ public interface LlmChatAdapter {
     }
 
     /**
+     * 获取适配器的默认配置。
+     * <p>
+     * 默认返回空配置，适配器可按需提供默认请求地址等配置项。
+     *
+     * @return 适配器默认配置
+     */
+    default AdapterDefaultConfig getDefaultConfig() {
+        return new AdapterDefaultConfig();
+    }
+
+    /**
      * 根据提供商配置和模型配置创建 Spring AI {@link ChatModel} 实例。
      *
      * @param provider 提供商配置（含 API Key、请求地址等）

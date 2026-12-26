@@ -95,6 +95,13 @@ sfc:
       client-idle-ttl-seconds: ${SFC_AI_MCP_CLIENT_IDLE_TTL_SECONDS:600}
       # 单个普通用户最多可创建的个人 MCP 数量
       max-personal-servers-per-user: ${SFC_AI_MCP_MAX_PERSONAL_SERVERS:20}
+    llm:
+      # 是否允许普通用户通过模型列表发现接口访问本机 / 私网地址，管理员始终豁免
+      allow-private-network: ${SFC_AI_LLM_ALLOW_PRIVATE_NETWORK:false}
+      # OpenRouter 模型元数据接口地址
+      open-router-models-url: "${SFC_AI_LLM_OPEN_ROUTER_MODELS_URL:https://openrouter.ai/api/v1/models}"
+      # OpenRouter 模型元数据缓存有效期
+      open-router-cache-ttl: ${SFC_AI_LLM_OPEN_ROUTER_CACHE_TTL:24h}
 
 logging:
   level:

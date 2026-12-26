@@ -1,7 +1,11 @@
 package com.sfc.ai.controller;
 
+import com.sfc.ai.config.AiLlmProperties;
+import com.sfc.ai.core.llm.LlmModelDiscoveryService;
 import com.sfc.ai.identity.SfcCurrentUserSupport;
+import com.sfc.ai.model.param.LlmModelDiscoverParam;
 import com.sfc.ai.model.po.LlmProvider;
+import com.sfc.ai.model.vo.LlmModelDiscoveryResultVo;
 import com.sfc.ai.service.LlmProviderService;
 import com.sfc.common.constant.SfcCommonError;
 import com.sfc.common.exception.SfcJsonException;
@@ -20,6 +24,18 @@ public class LlmProviderController {
 
     @Autowired
     private LlmProviderService llmProviderService;
+
+    /**
+     * 提供商模型发现服务
+     */
+    @Autowired
+    private LlmModelDiscoveryService llmModelDiscoveryService;
+
+    /**
+     * LLM 提供商相关配置
+     */
+    @Autowired
+    private AiLlmProperties aiLlmProperties;
 
     /**
      * 查询指定用户的提供商列表；未指定 uid 时默认查询当前登录用户。
@@ -81,6 +97,23 @@ public class LlmProviderController {
         }
         llmProviderService.save(provider);
         return SfcJsonResult.getInstance(provider);
+    }
+
+    /**
+     * 使用当前表单草稿的连接配置获取提供商模型列表，并补充 OpenRouter 元数据。
+     *
+     * @param param 模型发现请求参数
+     * @return 模型发现结果
+     */
+    @PostMapping("discoverModels")
+    public SfcJsonResult<LlmModelDiscoveryResultVo> discoverModels(
+            @RequestBody(required = false) LlmModelDiscoverParam param) {
+        if (SfcCurrentUserSupport.getCurrentUid() == null) {
+            throw new SfcJsonException(SfcCommonError.SYSTEM_FORBIDDEN);
+        }
+        boolean bypassPrivateNetwork = SfcCurrentUserSupport.currentIsAdmin()
+                || aiLlmProperties.isAllowPrivateNetwork();
+        return SfcJsonResult.getInstance(llmModelDiscoveryService.discoverModels(param, bypassPrivateNetwork));
     }
 
     /**

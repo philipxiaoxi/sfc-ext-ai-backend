@@ -1,9 +1,13 @@
 package com.sfc.ai.model.po;
 
+import com.sfc.ai.model.convert.StringListJsonConverter;
 import com.sfc.cloud.data.model.SfcAuditModel;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * AI 模型
@@ -40,4 +44,21 @@ public class LlmModel extends SfcAuditModel {
      * 是否启用思考模式(预留参数)
      */
     private Boolean enableThinking;
+
+    /**
+     * 支持的输入模态列表，按 JSON 数组存储
+     */
+    @Convert(converter = StringListJsonConverter.class)
+    @Column(columnDefinition = "text")
+    private List<String> inputModalities;
+
+    /**
+     * 实体从数据库加载后将历史 NULL 值归一为空数组。
+     */
+    @PostLoad
+    void normalizeInputModalitiesAfterLoad() {
+        if (inputModalities == null) {
+            inputModalities = new ArrayList<>();
+        }
+    }
 }

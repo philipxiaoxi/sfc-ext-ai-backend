@@ -2,6 +2,7 @@ package com.sfc.ai.core.mcp;
 
 import com.sfc.ai.config.AiMcpProperties;
 import com.sfc.ai.constant.McpTransportType;
+import com.sfc.ai.core.net.OutboundNetworkGuard;
 import com.sfc.ai.model.param.McpServerSaveParam;
 import com.sfc.common.constant.SfcCommonError;
 import com.sfc.common.exception.SfcJsonException;
@@ -106,62 +107,13 @@ public class McpSecurityValidator {
     private void validatePublicHost(String host) {
         InetAddress[] addresses;
         try {
-            addresses = InetAddress.getAllByName(host);
+            addresses = OutboundNetworkGuard.resolveAllAddresses(host);
         } catch (UnknownHostException e) {
             throw new SfcJsonException(400, "无法解析主机地址: " + host);
         }
-        if (addresses.length == 0) {
-            throw new SfcJsonException(400, "无法解析主机地址: " + host);
+        if (OutboundNetworkGuard.hasDisallowedAddress(addresses)) {
+            throw new SfcJsonException(403, "系统已禁止普通用户连接本机或内网地址的 MCP 服务: " + host);
         }
-        for (InetAddress address : addresses) {
-            if (isDisallowedPrivateAddress(address)) {
-                throw new SfcJsonException(403, "系统已禁止普通用户连接本机或内网地址的 MCP 服务: " + host);
-            }
-        }
-    }
-
-    /**
-     * 判断 IP 地址是否属于环回、私网、链路本地、未指定、多播、CGNAT 或 IPv6 ULA 等受限地址。
-     *
-     * @param address 已解析的网络地址
-     * @return 若受限返回 true
-     */
-    public static boolean isDisallowedPrivateAddress(InetAddress address) {
-        if (address.isAnyLocalAddress()
-                || address.isLoopbackAddress()
-                || address.isLinkLocalAddress()
-                || address.isSiteLocalAddress()
-                || address.isMulticastAddress()) {
-            return true;
-        }
-        byte[] bytes = address.getAddress();
-        if (bytes.length == 4) {
-            int b0 = bytes[0] & 0xFF;
-            int b1 = bytes[1] & 0xFF;
-            // 0.0.0.0/8（当前网络）
-            if (b0 == 0) {
-                return true;
-            }
-            // 100.64.0.0/10（运营商级 NAT / CGNAT，常用于云内网与容器网络）
-            if (b0 == 100 && b1 >= 64 && b1 <= 127) {
-                return true;
-            }
-            // 198.18.0.0/15（基准测试保留段）
-            if (b0 == 198 && (b1 == 18 || b1 == 19)) {
-                return true;
-            }
-            // 240.0.0.0/4（保留地址）
-            if (b0 >= 240) {
-                return true;
-            }
-        } else if (bytes.length == 16) {
-            int b0 = bytes[0] & 0xFF;
-            // fc00::/7（IPv6 唯一本地地址 ULA）
-            if ((b0 & 0xFE) == 0xFC) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**

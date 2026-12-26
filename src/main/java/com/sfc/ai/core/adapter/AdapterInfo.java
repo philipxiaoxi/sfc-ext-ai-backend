@@ -28,4 +28,9 @@ public class AdapterInfo {
      * 可以是 Material Design Icon 名称、HTTP/HTTPS 图片 URL 或 base64 图片 Data URL。前端应使用 CommonIcon 渲染。
      */
     private String icon;
+
+    /**
+     * 适配器默认配置，供前端按适配器自动填充可扩展的默认项
+     */
+    private AdapterDefaultConfig defaultConfig;
 }

@@ -35,6 +35,11 @@ public class OpenAiChatAdapter implements LlmChatAdapter {
     }
 
     @Override
+    public AdapterDefaultConfig getDefaultConfig() {
+        return new AdapterDefaultConfig("https://api.openai.com/v1");
+    }
+
+    @Override
     public ChatModel createChatModel(LlmProvider provider, LlmModel model) {
         return OpenAiChatModel.builder()
                 .options(OpenAiChatOptions.builder()

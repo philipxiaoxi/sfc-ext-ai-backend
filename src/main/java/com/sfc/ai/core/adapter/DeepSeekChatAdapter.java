@@ -34,6 +34,11 @@ public class DeepSeekChatAdapter implements LlmChatAdapter {
     }
 
     @Override
+    public AdapterDefaultConfig getDefaultConfig() {
+        return new AdapterDefaultConfig("https://api.deepseek.com");
+    }
+
+    @Override
     public ChatModel createChatModel(LlmProvider provider, LlmModel model) {
         DeepSeekApi deepSeekApi = DeepSeekApi.builder()
                 .apiKey(provider.getApiKey())

@@ -12,6 +12,8 @@ import com.sfc.cloud.data.validation.SfcUIDValidator;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.ArrayList;
+
 /**
  * 模型管理控制器
  */
@@ -75,12 +77,21 @@ public class LlmModelController {
      */
     @PostMapping("save")
     public SfcJsonResult<?> save(@RequestBody LlmModel model) {
+        LlmModel existing = null;
         if (model.getId() != null) {
-            LlmModel existing = llmModelService.findById(model.getId());
+            existing = llmModelService.findById(model.getId());
             if (existing == null) {
                 throw new SfcJsonException(SfcCommonError.RESOURCE_NOT_FOUND);
             }
             SfcUIDValidator.validateWithException(existing.getUid(), true);
+        }
+        if (model.getInputModalities() == null) {
+            if (existing != null && existing.getInputModalities() != null) {
+                // 旧版客户端未提交该字段时保留已有模态，显式空数组才表示清空
+                model.setInputModalities(new ArrayList<>(existing.getInputModalities()));
+            } else {
+                model.setInputModalities(new ArrayList<>());
+            }
         }
         Long providerId = model.getLlmProviderId();
         if (providerId == null || providerId == 0L) {
