@@ -185,19 +185,41 @@ java -jar target/sfc-ai-service-1.0.0.jar
 | `SFC_LOCAL_ENABLED` / `SFC_LOCAL_REGISTRY_ADDR` / `SFC_LOCAL_REGISTRY_PASSWORD` | `true` / `localhost:8087` / `114514` | 默认 local 注册中心（compose 改用 Nacos） |
 | `NACOS_ENABLED` / `NACOS_SERVER_ADDR` / `NACOS_USERNAME` / `NACOS_PASSWORD` | `false` / `127.0.0.1:8848` / 空 / 空 | 可选 Nacos 注册中心（compose 已配置） |
 | `SFC_INTERNAL_KEY` | 空 | 内部接口共享密钥；必须与 `sfc-core` 的 `sfc.internal.key` 一致 |
+| `SFC_AI_BASE64_MAX_SOURCE_BYTES` | `8192` | 独立转码工具直接返回 Base64 正文时的最大源字节数（文本按 UTF-8 字节、文件按实际读取字节）；存盘工具与 HTTP 引用不受此限制 |
 | `SFC_AI_HTTP_ALLOW_PRIVATE_NETWORK` | `false` | HTTP 抓取工具是否允许请求私网 / 环回 / 链路本地等受限地址（管理员也不豁免） |
 | `SFC_AI_HTTP_TEXT_MAX_BYTES` | `8192` | 取文本模式响应体上限（解压后字节数） |
-| `SFC_AI_HTTP_UPLOAD_MAX_BYTES` | `1073741824` | 作为 multipart 文件部件上传的单个网盘源文件上限（1 GiB） |
+| `SFC_AI_HTTP_QUERY_MAX_URL_BYTES` | `8192` | 使用 `queryParams` 构造请求时最终 URL 的字节上限 |
+| `SFC_AI_HTTP_UPLOAD_MAX_BYTES` | `1073741824` | multipart 上传与单次请求全部 Base64 文件引用展开的源字节总量上限（1 GiB） |
 | `SFC_AI_HTTP_DOWNLOAD_MAX_BYTES` | `1073741824` | 存盘模式单个响应体上限（1 GiB） |
 | `SFC_AI_HTTP_CONNECT_TIMEOUT` | `10s` | HTTP 抓取工具建立连接超时 |
 | `SFC_AI_HTTP_IDLE_TIMEOUT` | `30s` | HTTP 抓取工具单次读写空闲超时 |
 | `SFC_AI_HTTP_TEXT_TIMEOUT` | `60s` | 无文件上传的取文本请求总超时 |
-| `SFC_AI_HTTP_UPLOAD_TIMEOUT` | `900s` | 包含网盘文件上传的请求总超时 |
+| `SFC_AI_HTTP_UPLOAD_TIMEOUT` | `900s` | 包含网盘文件上传或 Base64 文件引用展开的 HTTP 请求总超时；Base64 存盘在编码阶段与上传前校验同一预算 |
 | `SFC_AI_HTTP_DOWNLOAD_TIMEOUT` | `900s` | 存盘模式接收响应的总超时 |
-| `SFC_AI_HTTP_TEMP_DIR` | 空 | 存盘临时文件目录；留空使用 `java.io.tmpdir` |
+| `SFC_AI_HTTP_TEMP_DIR` | 空 | HTTP 存盘与 Base64 存盘工具的临时文件目录；留空使用 `java.io.tmpdir` |
 
 > `spring.ai.session.allow-system-messages=false` 固定写在 `application.yml`；compaction（20 轮触发 / 保留 10 轮 /
 > 异步）当前为 `ChatClientService` 代码常量，均**不是**环境变量。
+
+### 内建 Base64 工具
+
+`tool/Base64Tools` 与 `tool/Base64SaveTools` 提供四个不标 `@SensitiveTool` 的内建工具：
+
+| 工具 | 行为 |
+|---|---|
+| `base64_encode_text` | 将纯文本按 UTF-8 字节转标准 Base64（RFC 4648、带 `=` 填充、无换行）；`dataUri=true` 时输出 `data:<mimeType>;base64,<内容>` |
+| `base64_encode_file` | 读取 `disk`/`path`/`name` 指定的网盘原始文件字节并转标准 Base64/Data URL |
+| `base64_save_text_to_file` | 将上述文本编码结果直接写成目标网盘文件，只返回保存元数据，不返回 Base64 正文 |
+| `base64_save_file_to_file` | 将网盘原始文件的 Base64/Data URL 编码结果流式写成目标网盘文件，只返回保存元数据，不返回 Base64 正文 |
+
+公共规则：
+
+- 直接转码工具返回结构化 JSON：`content`、`format`（`base64`/`data-uri`）、`mimeType`、`sourceBytes`、`encodedChars`；文件来源另带 `disk`/`path`/`name`。源字节上限默认 8 KiB（`SFC_AI_BASE64_MAX_SOURCE_BYTES`），超限立即拒绝并提示改用存盘或 HTTP 引用。
+- `mimeType` 显式可选并校验合法性，不按扩展名猜测：文本缺省 `text/plain;charset=UTF-8`，文件缺省 `application/octet-stream`。
+- 存盘工具只做**正向编码存盘**，不解码还原；目标 `targetDisk`/`targetPath`/`targetName` 必填，父目录不存在自动创建。`overwrite` 默认 `false`，已存在同名文件/目录返回 409；来源与目标指向同一文件时即使 `overwrite=true` 也拒绝。
+- 存盘不受 8 KiB 直返限制：源字节复用 `SFC_AI_HTTP_UPLOAD_MAX_BYTES`，先流式编码到临时文件再上传 core，成功或失败都在 `finally` 清理临时文件；返回 `saved`、目标位置、`format`、`mimeType`、`sourceBytes`、`outputBytes`、`overwritten`。
+- 存盘工具在编码阶段与上传前校验 `SFC_AI_HTTP_UPLOAD_TIMEOUT` 预算；底层 core 上传/下载仍受 `sfc-remote-client`/底层 HTTP 客户端自身超时约束。
+- 上述“流式”指 `sfc-ai-service` 侧不会拼出完整 Base64 字符串或完整存盘正文；`SfcCoreFileClient.download` 当前仍可能在 core/Feign 下载链路整体缓冲源文件，这是既有底层限制，本次未修改 `sfc-remote-client`/`sfc-core`。
 
 ### 内建 HTTP 抓取工具
 
@@ -210,11 +232,18 @@ java -jar target/sfc-ai-service-1.0.0.jar
 
 公共能力：
 
-- 方法：`GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS`；原始文本请求体（默认 `text/plain; charset=UTF-8`）与 multipart 请求互斥。
-- multipart/form-data：单个来自网盘的文件部件（`uploadDisk`/`uploadPath`/`uploadName`，经 `sfc-remote-client` 流式读取，默认上限 1 GiB）及可选普通文本表单字段。
+- 方法：`GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS`；原始文本 `body`（默认 `text/plain; charset=UTF-8`，不解析引用标记）、JSON 模板 `jsonBody`、multipart 三者互斥。
+- `queryParams`：附加到请求 URL 的查询参数；保留 URL 原有查询串并追加、按 URL 规则编码，最终 URL 默认不超过 8 KiB（`SFC_AI_HTTP_QUERY_MAX_URL_BYTES`）。
+- `jsonBody`：JSON 模板字符串，先校验模板合法性；未指定 Content-Type 时自动用 `application/json`，显式指定时只允许 `application/json` 或 `application/*+json`。只对 JSON 字符串值中的引用标记展开。
+- multipart/form-data：`formFields` 普通文本字段的值可包含引用标记；网盘文件部件由 `uploadDisk`/`uploadPath`/`uploadName` 指定，`uploadEncoding=raw`（默认）上传原始字节，`uploadEncoding=base64` 时把源文件流式编码为 Base64 文本作为文件部件内容（`text/plain; charset=US-ASCII`，默认文件名 `uploadName + ".base64"`，`uploadFileName` 可覆盖）。
+- Base64 文件引用标记（无状态，不依赖转码工具、不生成缓存 ID）：
+  `{{base64File:{"disk":"public","path":"/docs","name":"a.png"}}}`。
+  可用于 `jsonBody` 的 JSON 字符串值、`formFields` 的值、`queryParams` 的值，允许嵌在较长字符串中（如 `data:image/png;base64,{{base64File:...}}`）；字面量 `{{base64File:` 用 `\{{base64File:` 转义（写在 JSON 字符串里时反斜杠按 JSON 规则转义）。不扫描 `headers` 和裸 URL。语法错误、文件不存在、越权、指向目录或超限时整次请求在发送前失败，绝不把标记原样发送。
+- 引用展开限额：单次请求所有引用（含 multipart 文件部件与表单/JSON/query 中的引用）累计的源字节总量共用 `SFC_AI_HTTP_UPLOAD_MAX_BYTES`（默认 1 GiB），每次出现都计数；含文件读取/引用的请求使用 `SFC_AI_HTTP_UPLOAD_TIMEOUT` 总超时预算（`http_fetch_to_netdisk` 再加上 `download-timeout`）。JSON 与 multipart 请求体在 AI 服务侧按字面片段加流式 Base64 写出，不构造完整 Base64 字符串；query 必须进入 URL 内存，受最终 URL 8 KiB 上限约束。
 - 请求头：任意端到端头（含 `Authorization`、`Cookie`），不会自动携带当前用户凭证，也不维护跨调用 Cookie 会话；`Host`、`Content-Length`、`Connection`、`Transfer-Encoding`、`Accept-Encoding` 等协议控制头由系统管理。
 - 安全：仅允许 http/https；默认拒绝私网 / 环回 / 链路本地 / CGNAT 等受限地址，按解析地址绑定 DNS 防重绑定；无请求体时最多跟随 5 跳重定向并逐跳重新校验，跨源剥离 `Authorization` / `Cookie`，带请求体不跟随并返回 `Location`。
 - 存盘：先完整下载到本地临时文件，成功后上传 core，失败或超限清理临时文件；`http_fetch_to_netdisk` 与 `http_fetch_text` 均不标 `@SensitiveTool`，不触发确认弹窗。
+- 已知底层限制：与 Base64 存盘工具相同，`SfcCoreFileClient.download` 的既有说明指出网盘源文件下载仍可能整体进入内存；本次只保证 AI 服务侧不额外构造完整 Base64 字符串，未跨模块改 `sfc-remote-client`/`sfc-core`。
 
 ### 旧数据说明
 

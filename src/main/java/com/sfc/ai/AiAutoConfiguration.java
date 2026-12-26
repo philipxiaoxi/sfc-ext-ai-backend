@@ -1,6 +1,7 @@
 package com.sfc.ai;
 
 import com.sfc.ai.config.AiMcpProperties;
+import com.sfc.ai.config.AiBase64Properties;
 import com.sfc.ai.config.AiLlmProperties;
 import com.sfc.ai.config.AiHttpProperties;
 import com.sfc.ai.config.AiWebSocketConfig;
@@ -31,6 +32,8 @@ import com.sfc.ai.service.impl.SensitiveToolCallRecordServiceImpl;
 import com.sfc.ai.core.tool.SensitiveToolRegistry;
 import com.sfc.ai.core.tool.ToolProvider;
 import com.sfc.ai.tool.CommonTools;
+import com.sfc.ai.tool.Base64SaveTools;
+import com.sfc.ai.tool.Base64Tools;
 import com.sfc.ai.tool.HttpFetchTools;
 import com.sfc.ai.tool.NetDiskTools;
 import com.sfc.ai.tool.TextSearchTools;
@@ -51,7 +54,7 @@ import org.springframework.context.annotation.Import;
  * 该文件已随「去插件化」删除）。</p>
  */
 @Configuration
-@EnableConfigurationProperties({AiMcpProperties.class, AiLlmProperties.class, AiHttpProperties.class})
+@EnableConfigurationProperties({AiMcpProperties.class, AiBase64Properties.class, AiLlmProperties.class, AiHttpProperties.class})
 @Import({
         LlmProviderController.class,
         LlmModelController.class,
@@ -82,6 +85,8 @@ import org.springframework.context.annotation.Import;
         NetDiskTools.class,
         TextSearchTools.class,
         HttpFetchTools.class,
+        Base64Tools.class,
+        Base64SaveTools.class,
         ConversationTitleGenerator.class,
         ChatRunner.class,
         LlmResolver.class,

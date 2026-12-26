@@ -2,8 +2,6 @@ package com.sfc.ai.tool;
 
 import com.sfc.ai.config.AiHttpProperties;
 import com.sfc.ai.core.net.HttpFetchClient;
-import com.sfc.cloud.exception.SfcRemoteApiException;
-import com.sfc.cloud.model.SfcFileInfo;
 import com.sfc.cloud.remote.client.SfcCoreFileClient;
 import com.sfc.common.exception.SfcJsonException;
 import com.sfc.common.utils.SfcStringUtils;
@@ -33,7 +31,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -42,7 +39,8 @@ import java.util.regex.Pattern;
  *
  * <p>提供两个面向 AI 的内建工具：{@code http_fetch_text} 以文本形式返回响应，
  * {@code http_fetch_to_netdisk} 将响应正文保存到网盘。两者共享同一套 HTTP 请求能力：
- * 自定义请求方法、请求头、原始文本请求体，以及将网盘文件作为 multipart/form-data 文件部件上传。</p>
+ * 自定义请求方法、请求头、原始文本请求体、JSON 模板请求体与查询参数，以及将网盘文件作为
+ * multipart/form-data 文件部件上传或编码为 Base64 文本展开。</p>
  */
 public class HttpFetchTools {
 
@@ -60,6 +58,30 @@ public class HttpFetchTools {
 
     /** 原始文本请求体未指定 Content-Type 时的默认值 */
     private static final String DEFAULT_TEXT_BODY_CONTENT_TYPE = "text/plain; charset=UTF-8";
+
+    /** Base64 文件引用标记示例。 */
+    private static final String BASE64_REF_SYNTAX =
+            "{{base64File:{\"disk\":\"public\",\"path\":\"/docs\",\"name\":\"a.png\"}}}";
+
+    /** 写在 JSON 字符串值内部时的 Base64 文件引用标记（载荷双引号已按 JSON 规则转义）。 */
+    private static final String BASE64_REF_SYNTAX_IN_JSON_STRING =
+            "{{base64File:{\\\"disk\\\":\\\"public\\\",\\\"path\\\":\\\"/docs\\\",\\\"name\\\":\\\"a.png\\\"}}}";
+
+    /** Base64 文件引用标记的通用使用说明。 */
+    private static final String BASE64_REF_RULE = "值内可写 " + BASE64_REF_SYNTAX
+            + " 引用网盘文件并在服务端展开为 Base64 字符串（不进入模型上下文）；"
+            + "字面量写 \\{{base64File: 转义（位于 JSON 字符串值内时按 JSON 字符串规则转义反斜杠）。"
+            + "只扫描本参数的值，不扫描 headers 和裸 URL。";
+
+    /** Base64 编码文件部件的 Content-Type。 */
+    private static final MediaType BASE64_FILE_PART_CONTENT_TYPE =
+            MediaType.parse("text/plain; charset=US-ASCII");
+
+    /** 默认上传编码方式：直接上传原始文件字节。 */
+    private static final String UPLOAD_ENCODING_RAW = "raw";
+
+    /** 上传编码方式：把源文件编码为 Base64 文本后写入文件部件。 */
+    private static final String UPLOAD_ENCODING_BASE64 = "base64";
 
     /** 流式读取缓冲区大小 */
     private static final int STREAM_BUFFER_SIZE = 8192;
@@ -108,18 +130,23 @@ public class HttpFetchTools {
      * @param url             请求 URL，仅支持 http/https
      * @param method          请求方法，空值默认 GET
      * @param headers         自定义请求头，可为空
-     * @param body            原始文本请求体，为空表示无请求体
+     * @param body            原始文本请求体，不解析引用标记
+     * @param jsonBody        JSON 模板请求体，与 body/formFields/upload 互斥
      * @param formFields      multipart/form-data 的普通文本表单字段，可为空
+     * @param queryParams     附加到 URL 的查询参数，可为空；值支持引用标记
      * @param uploadDisk      上传源文件所在网盘（public/private），可为空
      * @param uploadPath      上传源文件所在目录，可为空
      * @param uploadName      上传源文件名，可为空
      * @param uploadFieldName 上传文件部件字段名，可为空（默认 file）
      * @param uploadFileName  上传给目标服务看到的文件名，可为空（默认使用 uploadName）
+     * @param uploadEncoding  文件部件编码方式：raw（默认）或 base64
      * @return 包含 status、finalUrl、contentType、body 等字段的结构化结果
      */
     @Tool(name = TOOL_FETCH_TEXT,
             description = "发起 HTTP 请求并以文本返回响应。支持自定义请求方法、请求头和原始文本请求体，"
-                    + "也可把网盘文件作为 multipart/form-data 的单个文件部件上传（formFields 为可选的普通文本表单字段）。"
+                    + "支持 JSON 模板请求体 jsonBody（仅字符串值内展开 Base64 文件引用）、queryParams 查询参数，"
+                    + "以及把网盘文件作为 multipart/form-data 的单个文件部件上传（原始字节或 Base64 文本）。"
+                    + "formFields 为可选普通文本表单字段，字段值也可用 {{base64File:...}} 引用网盘文件。"
                     + "返回 JSON：{status, finalUrl, contentType, body}；未跟随的 3xx 另含 location。"
                     + "4xx/5xx 照常返回状态与正文。文本响应上限默认 8 KiB：超过上限、Content-Type 非文本或正文含 NUL 字节时"
                     + "会报错并提示改用 http_fetch_to_netdisk 保存后读取。带请求体的请求不会自动跟随重定向。"
@@ -134,9 +161,18 @@ public class HttpFetchTools {
                     + "Accept-Encoding 等协议控制头由系统管理，不能指定", required = false)
             Map<String, String> headers,
             @ToolParam(description = "原始文本请求体（UTF-8）。未指定 Content-Type 时默认 text/plain; charset=UTF-8。"
-                    + "与 formFields/uploadName 互斥；GET/HEAD 不允许请求体", required = false) String body,
+                    + "与 jsonBody、formFields/uploadName 互斥；不解析引用标记；GET/HEAD 不允许请求体",
+                    required = false) String body,
+            @ToolParam(description = "JSON 模板请求体字符串。与 body、formFields/upload 互斥；未指定 Content-Type 时"
+                    + "使用 application/json，显式指定时必须是 application/json 或 application/*+json。"
+                    + "只对 JSON 字符串值中的引用标记展开，例如 {\"image\":\"data:image/png;base64,"
+                    + BASE64_REF_SYNTAX_IN_JSON_STRING + "\"}。" + BASE64_REF_RULE, required = false) String jsonBody,
             @ToolParam(description = "multipart/form-data 的普通文本表单字段（JSON 对象）。与 body 互斥；"
-                    + "出现时使用 multipart 请求", required = false) Map<String, String> formFields,
+                    + "出现时使用 multipart 请求。字段值中的引用标记展开为普通字段的 Base64 字符串。"
+                    + BASE64_REF_RULE, required = false) Map<String, String> formFields,
+            @ToolParam(description = "附加到请求 URL 的查询参数（JSON 对象，值均为字符串）。原有 URL 查询参数保留，"
+                    + "新参数追加并按 URL 规则编码；最终 URL 默认不得超过 8 KiB。" + BASE64_REF_RULE,
+                    required = false) Map<String, String> queryParams,
             @ToolParam(description = "要作为文件部件上传的网盘源文件所在网盘：'public' 或 'private'；"
                     + "必须与 uploadPath、uploadName 同时提供", required = false) String uploadDisk,
             @ToolParam(description = "网盘源文件所在目录路径，如 '/docs'；必须与 uploadDisk、uploadName 同时提供",
@@ -145,11 +181,15 @@ public class HttpFetchTools {
                     required = false) String uploadName,
             @ToolParam(description = "multipart 文件部件的字段名，默认 file", required = false) String uploadFieldName,
             @ToolParam(description = "上传给目标服务看到的文件名，默认使用 uploadName", required = false)
-            String uploadFileName) {
-        PreparedRequest prepared = prepareRequest(headers, body, formFields, uploadDisk, uploadPath,
-                uploadName, uploadFieldName, uploadFileName);
-        Duration timeout = prepared.hasUpload() ? properties.getUploadTimeout() : properties.getTextTimeout();
-        try (Response response = httpClient.execute(url, method, prepared.headers(), prepared.body(),
+            String uploadFileName,
+            @ToolParam(description = "multipart 文件部件编码方式：'raw'（默认，上传原始文件字节）或 'base64'"
+                    + "（把源文件编码为 Base64 文本作为文件部件内容，Content-Type 为 text/plain; charset=US-ASCII，"
+                    + "默认文件名 uploadName + '.base64'，可用 uploadFileName 覆盖）；仅在提供上传源时有效",
+                    required = false) String uploadEncoding) {
+        PreparedRequest prepared = prepareRequest(url, headers, body, jsonBody, formFields, queryParams,
+                uploadDisk, uploadPath, uploadName, uploadFieldName, uploadFileName, uploadEncoding);
+        Duration timeout = prepared.hasFileRead() ? properties.getUploadTimeout() : properties.getTextTimeout();
+        try (Response response = httpClient.execute(prepared.url(), method, prepared.headers(), prepared.body(),
                 prepared.hasUserBody(), timeout)) {
             return readTextResponse(response);
         }
@@ -161,13 +201,16 @@ public class HttpFetchTools {
      * @param url             请求 URL，仅支持 http/https
      * @param method          请求方法，空值默认 GET
      * @param headers         自定义请求头，可为空
-     * @param body            原始文本请求体，为空表示无请求体
+     * @param body            原始文本请求体，不解析引用标记
+     * @param jsonBody        JSON 模板请求体，与 body/formFields/upload 互斥
      * @param formFields      multipart/form-data 的普通文本表单字段，可为空
+     * @param queryParams     附加到 URL 的查询参数，可为空；值支持引用标记
      * @param uploadDisk      上传源文件所在网盘（public/private），可为空
      * @param uploadPath      上传源文件所在目录，可为空
      * @param uploadName      上传源文件名，可为空
      * @param uploadFieldName 上传文件部件字段名，可为空（默认 file）
      * @param uploadFileName  上传给目标服务看到的文件名，可为空（默认使用 uploadName）
+     * @param uploadEncoding  文件部件编码方式：raw（默认）或 base64
      * @param disk            保存目标网盘：public 或 private
      * @param path            保存目标目录路径
      * @param name            保存文件名；省略时按 Content-Disposition、URL 末段、download.bin 推导
@@ -176,7 +219,9 @@ public class HttpFetchTools {
      */
     @Tool(name = TOOL_FETCH_TO_NETDISK,
             description = "发起 HTTP 请求并把响应正文保存到网盘（不接入离线下载）。支持自定义请求方法、请求头和原始文本请求体，"
-                    + "也可把网盘文件作为 multipart/form-data 的单个文件部件上传（formFields 为可选的普通文本表单字段）。"
+                    + "支持 JSON 模板请求体 jsonBody（仅字符串值内展开 Base64 文件引用）、queryParams 查询参数，"
+                    + "以及把网盘文件作为 multipart/form-data 的单个文件部件上传（原始字节或 Base64 文本）。"
+                    + "formFields 为可选普通文本表单字段，字段值也可用 {{base64File:...}} 引用网盘文件。"
                     + "任何 HTTP 状态只要有非空正文都会保存（包括 4xx/5xx 错误页），结果含 status 与落盘位置；空正文不写盘。"
                     + "默认不覆盖同名文件，需显式 overwrite=true；目标目录不存在会自动创建；单个响应上限默认 1 GiB。"
                     + "带请求体的请求不会自动跟随重定向。默认仅允许公网 http/https。")
@@ -190,9 +235,18 @@ public class HttpFetchTools {
                     + "Accept-Encoding 等协议控制头由系统管理，不能指定", required = false)
             Map<String, String> headers,
             @ToolParam(description = "原始文本请求体（UTF-8）。未指定 Content-Type 时默认 text/plain; charset=UTF-8。"
-                    + "与 formFields/uploadName 互斥；GET/HEAD 不允许请求体", required = false) String body,
+                    + "与 jsonBody、formFields/uploadName 互斥；不解析引用标记；GET/HEAD 不允许请求体",
+                    required = false) String body,
+            @ToolParam(description = "JSON 模板请求体字符串。与 body、formFields/upload 互斥；未指定 Content-Type 时"
+                    + "使用 application/json，显式指定时必须是 application/json 或 application/*+json。"
+                    + "只对 JSON 字符串值中的引用标记展开，例如 {\"image\":\"data:image/png;base64,"
+                    + BASE64_REF_SYNTAX_IN_JSON_STRING + "\"}。" + BASE64_REF_RULE, required = false) String jsonBody,
             @ToolParam(description = "multipart/form-data 的普通文本表单字段（JSON 对象）。与 body 互斥；"
-                    + "出现时使用 multipart 请求", required = false) Map<String, String> formFields,
+                    + "出现时使用 multipart 请求。字段值中的引用标记展开为普通字段的 Base64 字符串。"
+                    + BASE64_REF_RULE, required = false) Map<String, String> formFields,
+            @ToolParam(description = "附加到请求 URL 的查询参数（JSON 对象，值均为字符串）。原有 URL 查询参数保留，"
+                    + "新参数追加并按 URL 规则编码；最终 URL 默认不得超过 8 KiB。" + BASE64_REF_RULE,
+                    required = false) Map<String, String> queryParams,
             @ToolParam(description = "要作为文件部件上传的网盘源文件所在网盘：'public' 或 'private'；"
                     + "必须与 uploadPath、uploadName 同时提供", required = false) String uploadDisk,
             @ToolParam(description = "网盘源文件所在目录路径，如 '/docs'；必须与 uploadDisk、uploadName 同时提供",
@@ -202,6 +256,10 @@ public class HttpFetchTools {
             @ToolParam(description = "multipart 文件部件的字段名，默认 file", required = false) String uploadFieldName,
             @ToolParam(description = "上传给目标服务看到的文件名，默认使用 uploadName", required = false)
             String uploadFileName,
+            @ToolParam(description = "multipart 文件部件编码方式：'raw'（默认，上传原始文件字节）或 'base64'"
+                    + "（把源文件编码为 Base64 文本作为文件部件内容，Content-Type 为 text/plain; charset=US-ASCII，"
+                    + "默认文件名 uploadName + '.base64'，可用 uploadFileName 覆盖）；仅在提供上传源时有效",
+                    required = false) String uploadEncoding,
             @ToolParam(description = "保存目标网盘：'public' 表示公共网盘（写入需要管理员），"
                     + "'private' 表示当前用户的私人网盘") String disk,
             @ToolParam(description = "保存目标目录路径，以 '/' 开头和分隔；不存在会自动创建") String path,
@@ -212,82 +270,121 @@ public class HttpFetchTools {
         if (!SfcStringUtils.hasText(disk)) {
             throw new SfcJsonException(400, "保存目标网盘 disk 不能为空");
         }
-        long targetUid = NetDiskToolUtils.resolveUid(disk);
+        long targetUid = NetDiskToolUtils.resolveUidOrThrow(disk);
         if (!SfcStringUtils.hasText(path)) {
             throw new SfcJsonException(400, "保存目标目录 path 不能为空");
         }
-        PreparedRequest prepared = prepareRequest(headers, body, formFields, uploadDisk, uploadPath,
-                uploadName, uploadFieldName, uploadFileName);
-        Duration timeout = prepared.hasUpload()
+        PreparedRequest prepared = prepareRequest(url, headers, body, jsonBody, formFields, queryParams,
+                uploadDisk, uploadPath, uploadName, uploadFieldName, uploadFileName, uploadEncoding);
+        Duration timeout = prepared.hasFileRead()
                 ? properties.getUploadTimeout().plus(properties.getDownloadTimeout())
                 : properties.getDownloadTimeout();
-        try (Response response = httpClient.execute(url, method, prepared.headers(), prepared.body(),
+        try (Response response = httpClient.execute(prepared.url(), method, prepared.headers(), prepared.body(),
                 prepared.hasUserBody(), timeout)) {
             return saveResponse(response, targetUid, disk, path, name, Boolean.TRUE.equals(overwrite));
         }
     }
 
     /**
-     * 校验并装配两个工具共享的请求体、请求头与上传参数。
+     * 校验并装配两个工具共享的 URL 查询参数、请求体、请求头与上传参数。
      *
+     * @param rawUrl          原始请求 URL
      * @param headers         自定义请求头，可为空
      * @param body            原始文本请求体，可为空
+     * @param jsonBody        JSON 模板请求体，可为空
      * @param formFields      multipart 普通文本表单字段，可为空
+     * @param queryParams     附加查询参数，可为空
      * @param uploadDisk      上传源网盘，可为空
      * @param uploadPath      上传源目录，可为空
      * @param uploadName      上传源文件名，可为空
      * @param uploadFieldName 文件部件字段名，可为空
      * @param uploadFileName  上传文件名，可为空
+     * @param uploadEncoding  文件部件编码方式，可为空（默认 raw）
      * @return 装配好的请求信息
      */
-    private PreparedRequest prepareRequest(Map<String, String> headers, String body,
-                                           Map<String, String> formFields,
+    private PreparedRequest prepareRequest(String rawUrl, Map<String, String> headers, String body,
+                                           String jsonBody, Map<String, String> formFields,
+                                           Map<String, String> queryParams,
                                            String uploadDisk, String uploadPath, String uploadName,
-                                           String uploadFieldName, String uploadFileName) {
+                                           String uploadFieldName, String uploadFileName,
+                                           String uploadEncoding) {
         boolean uploadRequested = SfcStringUtils.hasText(uploadDisk)
                 || SfcStringUtils.hasText(uploadPath)
                 || SfcStringUtils.hasText(uploadName)
                 || SfcStringUtils.hasText(uploadFieldName)
-                || SfcStringUtils.hasText(uploadFileName);
+                || SfcStringUtils.hasText(uploadFileName)
+                || SfcStringUtils.hasText(uploadEncoding);
         boolean hasUpload = SfcStringUtils.hasText(uploadName);
         if (uploadRequested && !(hasUpload && SfcStringUtils.hasText(uploadDisk)
                 && SfcStringUtils.hasText(uploadPath))) {
             throw new SfcJsonException(400,
                     "指定网盘上传源文件必须同时提供 uploadDisk、uploadPath 和 uploadName");
         }
+        String normalizedUploadEncoding = SfcStringUtils.hasText(uploadEncoding)
+                ? uploadEncoding.trim().toLowerCase(Locale.ROOT) : UPLOAD_ENCODING_RAW;
+        if (!UPLOAD_ENCODING_RAW.equals(normalizedUploadEncoding)
+                && !UPLOAD_ENCODING_BASE64.equals(normalizedUploadEncoding)) {
+            throw new SfcJsonException(400, "uploadEncoding 仅支持 raw 或 base64: " + uploadEncoding);
+        }
+        boolean uploadAsBase64 = UPLOAD_ENCODING_BASE64.equals(normalizedUploadEncoding);
         boolean hasFormFields = formFields != null && !formFields.isEmpty();
+        boolean hasJsonBody = jsonBody != null;
         boolean multipart = hasUpload || hasFormFields;
+        if (hasJsonBody && !SfcStringUtils.hasText(jsonBody)) {
+            throw new SfcJsonException(400, "jsonBody 不能为空");
+        }
+        if (body != null && hasJsonBody) {
+            throw new SfcJsonException(400, "原始文本 body 与 JSON 模板 jsonBody 不能同时使用");
+        }
         if (body != null && multipart) {
             throw new SfcJsonException(400,
                     "原始文本 body 与 multipart（formFields/uploadName）不能同时使用");
+        }
+        if (hasJsonBody && multipart) {
+            throw new SfcJsonException(400,
+                    "JSON 模板 jsonBody 与 multipart（formFields/uploadName）不能同时使用");
         }
         if (multipart && hasContentTypeHeader(headers)) {
             throw new SfcJsonException(400,
                     "multipart 请求的 Content-Type 由工具自动生成，请不要在 headers 中指定");
         }
+        MediaType jsonMediaType = null;
+        if (hasJsonBody) {
+            String contentTypeHeader = findContentTypeHeader(headers);
+            if (contentTypeHeader == null) {
+                jsonMediaType = MediaType.parse("application/json");
+            } else {
+                MediaType parsed = MediaType.parse(contentTypeHeader);
+                if (parsed == null || !isJsonMediaType(parsed)) {
+                    throw new SfcJsonException(400,
+                            "jsonBody 仅支持 JSON 类型的 Content-Type（application/json 或 application/*+json）: "
+                                    + contentTypeHeader);
+                }
+                jsonMediaType = parsed;
+            }
+        }
 
-        NetdiskFileRequestBody fileBody = null;
+        long maxSourceBytes = properties.getUploadMaxBytes();
+        Base64ReferenceSupport.Context referenceContext =
+                new Base64ReferenceSupport.Context(fileClient, maxSourceBytes);
+        QueryBuildResult queryResult = buildUrlWithQueryParams(rawUrl, queryParams, referenceContext);
+        boolean hasFileRead = queryResult.hasFileReferences();
+
+        Base64ReferenceSupport.ResolvedFile uploadSource = null;
         String fileFieldName = null;
         String fileNameForPart = null;
         if (hasUpload) {
-            long sourceUid = NetDiskToolUtils.resolveUid(uploadDisk.trim());
-            SfcFileInfo source = findUploadSource(sourceUid, uploadDisk.trim(), uploadPath, uploadName);
-            long maxBytes = properties.getUploadMaxBytes();
-            Long sourceSize = source.getSize();
-            if (sourceSize != null && sourceSize > maxBytes) {
-                throw new SfcJsonException(400, "网盘源文件大小 " + sourceSize
-                        + " 字节超过上传上限 " + maxBytes + " 字节: " + uploadName);
-            }
-            long expectedSize = sourceSize == null ? -1L : sourceSize;
-            String fullPath = SfcStringUtils.appendPath(uploadPath, uploadName);
-            fileBody = new NetdiskFileRequestBody(fileClient, sourceUid, fullPath, expectedSize, maxBytes);
+            uploadSource = referenceContext.resolveAndReserve(uploadDisk, uploadPath, uploadName);
+            hasFileRead = true;
             fileFieldName = SfcStringUtils.hasText(uploadFieldName)
                     ? uploadFieldName.trim() : DEFAULT_UPLOAD_FIELD_NAME;
             if (fileFieldName.indexOf('\r') >= 0 || fileFieldName.indexOf('\n') >= 0) {
                 throw new SfcJsonException(400, "uploadFieldName 不能包含换行符");
             }
-            fileNameForPart = sanitizeMultipartFileName(
-                    SfcStringUtils.hasText(uploadFileName) ? uploadFileName.trim() : uploadName, uploadName);
+            String requestedPartName = SfcStringUtils.hasText(uploadFileName)
+                    ? uploadFileName.trim()
+                    : uploadAsBase64 ? uploadName + ".base64" : uploadName;
+            fileNameForPart = sanitizeMultipartFileName(requestedPartName, uploadName);
         }
 
         if (multipart) {
@@ -300,56 +397,138 @@ public class HttpFetchTools {
                     if (field.getValue() == null) {
                         throw new SfcJsonException(400, "formFields 字段 " + field.getKey() + " 的值不能为空");
                     }
-                    builder.addFormDataPart(field.getKey(), field.getValue());
+                    List<Base64ReferenceSupport.TextPart> parts =
+                            Base64ReferenceSupport.parseText(field.getValue(), referenceContext);
+                    if (Base64ReferenceSupport.hasFileParts(parts)) {
+                        hasFileRead = true;
+                        RequestBody fieldBody = Base64ReferenceSupport.segmentedBody(null, parts,
+                                referenceContext);
+                        builder.addFormDataPart(field.getKey(), null, fieldBody);
+                    } else {
+                        builder.addFormDataPart(field.getKey(), literalText(parts));
+                    }
                 }
             }
-            if (fileBody != null) {
-                builder.addFormDataPart(fileFieldName, fileNameForPart, fileBody);
+            if (uploadSource != null) {
+                RequestBody uploadBody = uploadAsBase64
+                        ? Base64ReferenceSupport.segmentedBody(BASE64_FILE_PART_CONTENT_TYPE,
+                        List.of(new Base64ReferenceSupport.FilePart(uploadSource)), referenceContext)
+                        : new RawNetdiskFileRequestBody(uploadSource, referenceContext);
+                builder.addFormDataPart(fileFieldName, fileNameForPart, uploadBody);
             }
-            return new PreparedRequest(builder.build(), headers, true, hasUpload);
+            return new PreparedRequest(queryResult.url(), builder.build(), headers, true, hasFileRead);
+        }
+        if (hasJsonBody) {
+            Base64ReferenceSupport.JsonTemplateBody jsonTemplateBody =
+                    Base64ReferenceSupport.buildJsonTemplateBody(jsonBody, jsonMediaType, referenceContext);
+            hasFileRead = hasFileRead || jsonTemplateBody.hasFileReferences();
+            return new PreparedRequest(queryResult.url(), jsonTemplateBody.body(), headers, true, hasFileRead);
         }
         if (body != null) {
             MediaType defaultContentType = hasContentTypeHeader(headers)
                     ? null : MediaType.parse(DEFAULT_TEXT_BODY_CONTENT_TYPE);
             return new PreparedRequest(
-                    RequestBody.create(body, defaultContentType), headers, true, false);
+                    queryResult.url(), RequestBody.create(body, defaultContentType), headers, true, hasFileRead);
         }
-        return new PreparedRequest(null, headers, false, false);
+        return new PreparedRequest(queryResult.url(), null, headers, false, hasFileRead);
     }
 
     /**
-     * 在网盘目录中查找上传源文件并校验其确为文件。
+     * 构造附带 queryParams 的最终 URL；没有 queryParams 时原样返回输入 URL。
      *
-     * @param uid    源文件所属用户 ID（公共网盘为 0）
-     * @param disk   源网盘类型，用于错误提示
-     * @param path   源文件所在目录
-     * @param name   源文件名
-     * @return 源文件信息
+     * @param rawUrl      原始 URL
+     * @param queryParams 查询参数，可为 null 或空
+     * @param context     单次请求的引用上下文
+     * @return 最终 URL 及 query 中是否包含文件引用
      */
-    private SfcFileInfo findUploadSource(long uid, String disk, String path, String name) {
-        List<SfcFileInfo> entries;
-        try {
-            entries = fileClient.list(uid, path).getDataOrThrow();
-        } catch (SfcRemoteApiException e) {
-            if (e.isNotFound()) {
-                throw new SfcJsonException(404, "网盘上传源目录不存在: " + disk + ":" + path);
-            }
-            throw new SfcJsonException(502, "读取网盘上传源目录失败: " + e.getMessage());
-        } catch (RuntimeException e) {
-            throw new SfcJsonException(502, "读取网盘上传源目录失败: " + messageOf(e));
+    private QueryBuildResult buildUrlWithQueryParams(String rawUrl, Map<String, String> queryParams,
+                                                     Base64ReferenceSupport.Context context) {
+        if (queryParams == null || queryParams.isEmpty()) {
+            return new QueryBuildResult(rawUrl, false);
         }
-        if (entries != null) {
-            for (SfcFileInfo entry : entries) {
-                if (Objects.equals(name, entry.getName())) {
-                    if (!entry.isFile()) {
-                        throw new SfcJsonException(400, "网盘上传源必须是文件，不能是目录: "
-                                + disk + ":" + path + "/" + name);
-                    }
-                    return entry;
-                }
+        if (!SfcStringUtils.hasText(rawUrl)) {
+            throw new SfcJsonException(400, "请求 URL 不能为空");
+        }
+        HttpUrl parsed = HttpUrl.parse(rawUrl.trim());
+        if (parsed == null || (!"http".equals(parsed.scheme()) && !"https".equals(parsed.scheme()))) {
+            throw new SfcJsonException(400, "无效的请求 URL，仅支持 http/https: " + rawUrl);
+        }
+        long limit = Math.max(0L, properties.getQueryMaxUrlBytes());
+        HttpUrl.Builder builder = parsed.newBuilder();
+        boolean hasFileReferences = false;
+        for (Map.Entry<String, String> entry : queryParams.entrySet()) {
+            String name = entry.getKey();
+            String value = entry.getValue();
+            if (!SfcStringUtils.hasText(name)) {
+                throw new SfcJsonException(400, "queryParams 的参数名不能为空");
+            }
+            if (value == null) {
+                throw new SfcJsonException(400, "queryParams 参数 " + name + " 的值不能为空");
+            }
+            List<Base64ReferenceSupport.TextPart> parts = Base64ReferenceSupport.parseText(value, context);
+            if (Base64ReferenceSupport.hasFileParts(parts)) {
+                hasFileReferences = true;
+            }
+            String expanded = Base64ReferenceSupport.materializeText(parts, context, limit,
+                    "queryParams 参数 " + name + " 的引用展开结果");
+            builder.addQueryParameter(name, expanded);
+        }
+        HttpUrl result = builder.build();
+        if (result.toString().length() > limit) {
+            throw new SfcJsonException(413, "使用 queryParams 构造的最终 URL 长度 "
+                    + result.toString().length() + " 字节超过上限 " + limit + " 字节");
+        }
+        return new QueryBuildResult(result.toString(), hasFileReferences);
+    }
+
+    /**
+     * 拼接片段中的普通文本；调用前需确认不含文件片段。
+     *
+     * @param parts 文本与文件片段列表
+     * @return 普通文本
+     */
+    private String literalText(List<Base64ReferenceSupport.TextPart> parts) {
+        StringBuilder builder = new StringBuilder();
+        for (Base64ReferenceSupport.TextPart part : parts) {
+            if (part instanceof Base64ReferenceSupport.LiteralPart(String text)) {
+                builder.append(text);
+            } else {
+                throw new IllegalStateException("含文件引用的片段不能按纯文本拼接");
             }
         }
-        throw new SfcJsonException(404, "网盘源文件不存在: " + disk + ":" + path + "/" + name);
+        return builder.toString();
+    }
+
+    /**
+     * 判断媒体类型是否为 JSON（application/json 或 application/*+json）。
+     *
+     * @param mediaType 已解析的媒体类型
+     * @return 是 JSON 媒体类型时返回 true
+     */
+    private boolean isJsonMediaType(MediaType mediaType) {
+        if (!"application".equalsIgnoreCase(mediaType.type())) {
+            return false;
+        }
+        String subtype = mediaType.subtype().toLowerCase(Locale.ROOT);
+        return "json".equals(subtype) || subtype.endsWith("+json");
+    }
+
+    /**
+     * 按大小写不敏感方式查找第一个 Content-Type 请求头的值。
+     *
+     * @param headers 请求头 Map，可为 null
+     * @return 请求头值；不存在时返回 null
+     */
+    private String findContentTypeHeader(Map<String, String> headers) {
+        if (headers == null) {
+            return null;
+        }
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if ("Content-Type".equalsIgnoreCase(entry.getKey())) {
+                return entry.getValue();
+            }
+        }
+        return null;
     }
 
     /**
@@ -477,7 +656,7 @@ public class HttpFetchTools {
         if (responseBody == null || !hasResponseBody(response) || responseBody.contentLength() == 0L) {
             return noBodySaveResult(response, contentType, disk, path, fileName);
         }
-        if (!overwrite && targetExists(targetUid, path, fileName)) {
+        if (!overwrite && targetExists(targetUid, disk, path, fileName)) {
             throw new SfcJsonException(409, "目标文件已存在: " + disk + ":" + path + "/" + fileName
                     + "；如需覆盖请显式传 overwrite=true");
         }
@@ -636,31 +815,13 @@ public class HttpFetchTools {
      * 判断目标目录下是否已存在同名文件或目录。
      *
      * @param uid  目标网盘所属用户 ID
+     * @param disk 目标网盘类型，仅用于错误提示
      * @param path 目标目录
      * @param name 目标文件名
      * @return 存在时返回 true
      */
-    private boolean targetExists(long uid, String path, String name) {
-        List<SfcFileInfo> entries;
-        try {
-            entries = fileClient.list(uid, path).getDataOrThrow();
-        } catch (SfcRemoteApiException e) {
-            if (e.isNotFound()) {
-                return false;
-            }
-            throw new SfcJsonException(502, "检查目标目录失败: " + e.getMessage());
-        } catch (RuntimeException e) {
-            throw new SfcJsonException(502, "检查目标目录失败: " + messageOf(e));
-        }
-        if (entries == null) {
-            return false;
-        }
-        for (SfcFileInfo entry : entries) {
-            if (Objects.equals(name, entry.getName())) {
-                return true;
-            }
-        }
-        return false;
+    private boolean targetExists(long uid, String disk, String path, String name) {
+        return NetDiskToolUtils.findEntry(fileClient, uid, disk, path, name) != null;
     }
 
     /**
@@ -783,54 +944,49 @@ public class HttpFetchTools {
     /**
      * 共享请求装配结果。
      *
+     * @param url         最终请求 URL（已合并 queryParams）
      * @param body        已构造的 OkHttp 请求体，可为 null
      * @param headers     调用方自定义请求头，可为 null
      * @param hasUserBody 是否显式携带调用方请求体（包括空的原始 body 与 multipart）
-     * @param hasUpload   是否包含网盘源文件上传
+     * @param hasFileRead 是否需要读取网盘源文件（上传源、查询参数引用、表单引用或 JSON 引用）
      */
-    private record PreparedRequest(RequestBody body, Map<String, String> headers,
-                                   boolean hasUserBody, boolean hasUpload) {
+    private record PreparedRequest(String url, RequestBody body, Map<String, String> headers,
+                                   boolean hasUserBody, boolean hasFileRead) {
+    }
+
+    /**
+     * 构造完成后的查询字符串 URL。
+     *
+     * @param url                最终请求 URL
+     * @param hasFileReferences  查询参数中是否包含文件引用
+     */
+    private record QueryBuildResult(String url, boolean hasFileReferences) {
     }
 
     /**
      * 以流式方式从 sfc-core 下载网盘源文件并写入 multipart 文件部件。
      */
-    private static final class NetdiskFileRequestBody extends RequestBody {
+    private static final class RawNetdiskFileRequestBody extends RequestBody {
 
         /** 文件部件内容类型 */
         private static final MediaType CONTENT_TYPE = MediaType.parse("application/octet-stream");
 
-        /** sfc-core 网盘文件统一客户端 */
-        private final SfcCoreFileClient fileClient;
+        /** 已解析的网盘源文件。 */
+        private final Base64ReferenceSupport.ResolvedFile file;
 
-        /** 源文件所属用户 ID */
-        private final long uid;
-
-        /** 源文件完整路径（含文件名） */
-        private final String fullPath;
-
-        /** 源文件预期字节数；未知时为 -1 */
-        private final long expectedSize;
-
-        /** 允许上传的最大字节数 */
-        private final long maxBytes;
+        /** 单次请求的引用上下文。 */
+        private final Base64ReferenceSupport.Context context;
 
         /**
          * 构造网盘源文件请求体。
          *
-         * @param fileClient   sfc-core 网盘文件统一客户端
-         * @param uid          源文件所属用户 ID
-         * @param fullPath     源文件完整路径
-         * @param expectedSize 源文件预期字节数；未知时为 -1
-         * @param maxBytes     允许上传的最大字节数
+         * @param file    已解析的网盘源文件
+         * @param context 单次请求的引用上下文
          */
-        private NetdiskFileRequestBody(SfcCoreFileClient fileClient, long uid, String fullPath,
-                                       long expectedSize, long maxBytes) {
-            this.fileClient = fileClient;
-            this.uid = uid;
-            this.fullPath = fullPath;
-            this.expectedSize = expectedSize;
-            this.maxBytes = maxBytes;
+        private RawNetdiskFileRequestBody(Base64ReferenceSupport.ResolvedFile file,
+                                          Base64ReferenceSupport.Context context) {
+            this.file = file;
+            this.context = context;
         }
 
         /**
@@ -850,7 +1006,7 @@ public class HttpFetchTools {
          */
         @Override
         public long contentLength() {
-            return expectedSize;
+            return file.expectedSize();
         }
 
         /**
@@ -871,35 +1027,7 @@ public class HttpFetchTools {
          */
         @Override
         public void writeTo(@NotNull BufferedSink sink) throws IOException {
-            try (feign.Response response = fileClient.download(uid, fullPath)) {
-                if (response.status() == 404) {
-                    throw new IOException("网盘源文件不存在: " + fullPath);
-                }
-                if (response.status() != 200) {
-                    throw new IOException("读取网盘源文件失败[HTTP " + response.status() + "]: " + fullPath);
-                }
-                if (response.body() == null) {
-                    return;
-                }
-                long total = 0L;
-                try (InputStream input = response.body().asInputStream()) {
-                    byte[] buffer = new byte[STREAM_BUFFER_SIZE];
-                    int length;
-                    while ((length = input.read(buffer)) != -1) {
-                        if (Thread.currentThread().isInterrupted()) {
-                            throw new IOException("上传已中断");
-                        }
-                        total += length;
-                        if (total > maxBytes) {
-                            throw new IOException("网盘源文件超过上传上限 " + maxBytes + " 字节: " + fullPath);
-                        }
-                        sink.write(buffer, 0, length);
-                    }
-                }
-                if (expectedSize >= 0 && total != expectedSize) {
-                    throw new IOException("网盘源文件大小与元数据不一致: " + fullPath);
-                }
-            }
+            Base64ReferenceSupport.writeRawFile(file, sink, context);
         }
     }
 }

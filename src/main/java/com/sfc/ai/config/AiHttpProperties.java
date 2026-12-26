@@ -23,7 +23,12 @@ public class AiHttpProperties {
     private long textMaxBytes = 8192L;
 
     /**
-     * 允许作为请求体上传的单个网盘源文件的最大字节数，默认 1 GiB。
+     * 使用 {@code queryParams} 构造请求时，最终 URL 允许的最大字节数，默认 8 KiB。
+     */
+    private long queryMaxUrlBytes = 8192L;
+
+    /**
+     * 单次 HTTP 请求中，作为 multipart 源文件上传或通过 Base64 文件引用展开的源字节总量上限，默认 1 GiB。
      */
     private long uploadMaxBytes = 1024L * 1024 * 1024;
 
@@ -48,12 +53,14 @@ public class AiHttpProperties {
     private Duration textTimeout = Duration.ofSeconds(60);
 
     /**
-     * 包含网盘文件上传的请求总超时时间，默认 900 秒。
+     * 包含网盘文件上传或 Base64 文件引用展开的 HTTP 请求总超时时间，默认 900 秒。
+     *
+     * <p>Base64 存盘工具也在编码阶段与上传前使用该配置作为时间预算。</p>
      */
     private Duration uploadTimeout = Duration.ofSeconds(900);
 
     /**
-     * 存盘模式接收响应的总超时时间，默认 900 秒；同时带文件上传时总预算为 uploadTimeout + downloadTimeout。
+     * 存盘模式接收响应的总超时时间，默认 900 秒；包含文件读取/引用时总预算为 uploadTimeout + downloadTimeout。
      */
     private Duration downloadTimeout = Duration.ofSeconds(900);
 
