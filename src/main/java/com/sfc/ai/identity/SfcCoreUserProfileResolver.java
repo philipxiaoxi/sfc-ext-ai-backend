@@ -35,9 +35,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * </ul>
  * <p>降级后 uid 依旧可用，username 退化为 {@code uid:<id>}、admin 恒为 {@code false}（fail-closed）。</p>
  *
- * <p><b>为什么「没有入站请求就不回源」：</b>远程客户端靠透传入站请求的用户凭证来识别「当前用户」
- * （见 {@code FeignCredentialForwardingInterceptor}：无入站请求时不携带任何用户凭证），
- * 此时 core 必然返回 401「未登录」。因此 WebSocket 消息线程 / 工具执行线程 / 定时任务线程上
+ * <p><b>为什么「没有入站请求就不回源」：</b>{@code /api/user} 不是内部接口，远程客户端即使在工具线程
+ * 通过 {@code X-Sfc-Uid} 声明委托用户，该头也只在已校验内部凭证的 {@code /api/internal/**}
+ * 请求中被 core 信任；{@code /api/user} 仍依赖用户 Token 认证。无入站请求时没有可透传的 Token，
+ * core 必然返回 401「未登录」。因此 WebSocket 消息线程 / 工具执行线程 / 定时任务线程上
  * 回源不仅拿不到本人档案，还会每次平白打一次 core，故直接短路降级。</p>
  *
  * <p><b>缓存：</b>按 uid 缓存解析结果，避免权限校验热路径（{@code SfcUIDValidator} 每次调用都要

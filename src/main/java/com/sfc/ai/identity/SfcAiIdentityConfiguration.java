@@ -2,8 +2,10 @@ package com.sfc.ai.identity;
 
 import com.sfc.cloud.data.identity.CurrentUserHolder;
 import com.sfc.cloud.data.identity.CurrentUserProvider;
+import com.sfc.cloud.remote.client.SfcBoundUserUidProvider;
 import com.sfc.cloud.remote.client.SfcCoreUserClient;
 import com.sfc.cloud.trust.SfcTrustHeaders;
+import com.sfc.common.model.UserPrincipal;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.ObjectProvider;
@@ -18,12 +20,13 @@ import org.springframework.context.annotation.Configuration;
  * （{@code com.sfc.ai.**}）之内，因此无需修改 {@code AiAutoConfiguration} 的 {@code @Import} 清单
  * （该清单的语义是「与插件期逐字一致、零装配漂移」，身份设施是本服务新增能力，不应混入）。</p>
  *
- * <p><b>做了三件事：</b></p>
+ * <p><b>主要职责：</b></p>
  * <ol>
  *   <li>声明用户档案回源解析器（{@code SfcCoreUserClient} 缺失时自动降级）；</li>
  *   <li>声明 {@link CurrentUserProvider} 的微服务实现（委托 {@link SfcCurrentUserSupport}）；</li>
  *   <li>在启动期把两者注册进静态持有者：{@link SfcCurrentUserSupport#setProfileResolver} 与
  *       {@link CurrentUserHolder#setProvider}。</li>
+ *   <li>声明工具线程的 {@link SfcBoundUserUidProvider}，供无 HTTP 请求上下文时透传已绑定的用户 uid。</li>
  * </ol>
  *
  * <p><b>为什么用 {@link InitializingBean} 而不是 {@code @PostConstruct}：</b>与宿主侧
@@ -64,6 +67,23 @@ public class SfcAiIdentityConfiguration {
     @Bean
     public CurrentUserProvider sfcCurrentUserProvider() {
         return new SfcCurrentUserProvider();
+    }
+
+    /**
+     * 工具执行线程的用户 uid 提供者。
+     *
+     * <p>工具调用运行在没有 HTTP 请求上下文的虚拟线程中，由 {@code ToolExecutionManager} 通过
+     * {@link SfcCurrentUserSupport#bind} 绑定当前用户主体。本提供者只读取该线程绑定用户，
+     * 不读取请求头也不回源；无绑定用户时返回 {@code null}。</p>
+     *
+     * @return 线程绑定用户 uid 提供者
+     */
+    @Bean
+    public SfcBoundUserUidProvider sfcBoundUserUidProvider() {
+        return () -> {
+            UserPrincipal user = SfcCurrentUserSupport.getBoundUser();
+            return user == null ? null : user.getId();
+        };
     }
 
     /**
