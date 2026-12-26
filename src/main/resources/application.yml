@@ -102,6 +102,27 @@ sfc:
       open-router-models-url: "${SFC_AI_LLM_OPEN_ROUTER_MODELS_URL:https://openrouter.ai/api/v1/models}"
       # OpenRouter 模型元数据缓存有效期
       open-router-cache-ttl: ${SFC_AI_LLM_OPEN_ROUTER_CACHE_TTL:24h}
+    http:
+      # 是否允许 HTTP 抓取工具请求私网 / 环回 / 链路本地等受限地址（对所有用户生效，管理员也不豁免）
+      allow-private-network: ${SFC_AI_HTTP_ALLOW_PRIVATE_NETWORK:false}
+      # 取文本模式响应体上限（字节，解压后）
+      text-max-bytes: ${SFC_AI_HTTP_TEXT_MAX_BYTES:8192}
+      # 作为 multipart 文件部件上传的单个网盘源文件上限（字节）
+      upload-max-bytes: ${SFC_AI_HTTP_UPLOAD_MAX_BYTES:1073741824}
+      # 存盘模式单个响应体上限（字节）
+      download-max-bytes: ${SFC_AI_HTTP_DOWNLOAD_MAX_BYTES:1073741824}
+      # 建立连接超时
+      connect-timeout: ${SFC_AI_HTTP_CONNECT_TIMEOUT:10s}
+      # 单次读写空闲超时
+      idle-timeout: ${SFC_AI_HTTP_IDLE_TIMEOUT:30s}
+      # 无文件上传的取文本请求总超时
+      text-timeout: ${SFC_AI_HTTP_TEXT_TIMEOUT:60s}
+      # 包含网盘文件上传的请求总超时
+      upload-timeout: ${SFC_AI_HTTP_UPLOAD_TIMEOUT:900s}
+      # 存盘模式接收响应总超时
+      download-timeout: ${SFC_AI_HTTP_DOWNLOAD_TIMEOUT:900s}
+      # 存盘临时文件目录；留空使用 java.io.tmpdir
+      temp-dir: "${SFC_AI_HTTP_TEMP_DIR:}"
 
 logging:
   level:

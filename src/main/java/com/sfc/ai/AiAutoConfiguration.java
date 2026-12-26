@@ -2,6 +2,7 @@ package com.sfc.ai;
 
 import com.sfc.ai.config.AiMcpProperties;
 import com.sfc.ai.config.AiLlmProperties;
+import com.sfc.ai.config.AiHttpProperties;
 import com.sfc.ai.config.AiWebSocketConfig;
 import com.sfc.ai.controller.*;
 import com.sfc.ai.core.AgentExecutorFactory;
@@ -14,6 +15,7 @@ import com.sfc.ai.core.adapter.LlmChatAdapterRegistry;
 import com.sfc.ai.core.adapter.OpenAiChatAdapter;
 import com.sfc.ai.core.mcp.McpClientManager;
 import com.sfc.ai.core.mcp.McpSecurityValidator;
+import com.sfc.ai.core.net.HttpFetchClient;
 import com.sfc.ai.core.llm.LlmModelDiscoveryService;
 import com.sfc.ai.core.llm.LlmModelListClient;
 import com.sfc.ai.core.llm.LlmModelMetadataCacheService;
@@ -29,6 +31,7 @@ import com.sfc.ai.service.impl.SensitiveToolCallRecordServiceImpl;
 import com.sfc.ai.core.tool.SensitiveToolRegistry;
 import com.sfc.ai.core.tool.ToolProvider;
 import com.sfc.ai.tool.CommonTools;
+import com.sfc.ai.tool.HttpFetchTools;
 import com.sfc.ai.tool.NetDiskTools;
 import com.sfc.ai.tool.TextSearchTools;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -48,7 +51,7 @@ import org.springframework.context.annotation.Import;
  * 该文件已随「去插件化」删除）。</p>
  */
 @Configuration
-@EnableConfigurationProperties({AiMcpProperties.class, AiLlmProperties.class})
+@EnableConfigurationProperties({AiMcpProperties.class, AiLlmProperties.class, AiHttpProperties.class})
 @Import({
         LlmProviderController.class,
         LlmModelController.class,
@@ -64,6 +67,7 @@ import org.springframework.context.annotation.Import;
         AiUserMcpPreferenceServiceImpl.class,
         McpSecurityValidator.class,
         McpClientManager.class,
+        HttpFetchClient.class,
         ChatClientService.class,
         AiWebSocketConfig.class,
         AgentExecutorFactory.class,
@@ -77,6 +81,7 @@ import org.springframework.context.annotation.Import;
         CommonTools.class,
         NetDiskTools.class,
         TextSearchTools.class,
+        HttpFetchTools.class,
         ConversationTitleGenerator.class,
         ChatRunner.class,
         LlmResolver.class,

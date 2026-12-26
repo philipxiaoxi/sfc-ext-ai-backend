@@ -185,9 +185,36 @@ java -jar target/sfc-ai-service-1.0.0.jar
 | `SFC_LOCAL_ENABLED` / `SFC_LOCAL_REGISTRY_ADDR` / `SFC_LOCAL_REGISTRY_PASSWORD` | `true` / `localhost:8087` / `114514` | 默认 local 注册中心（compose 改用 Nacos） |
 | `NACOS_ENABLED` / `NACOS_SERVER_ADDR` / `NACOS_USERNAME` / `NACOS_PASSWORD` | `false` / `127.0.0.1:8848` / 空 / 空 | 可选 Nacos 注册中心（compose 已配置） |
 | `SFC_INTERNAL_KEY` | 空 | 内部接口共享密钥；必须与 `sfc-core` 的 `sfc.internal.key` 一致 |
+| `SFC_AI_HTTP_ALLOW_PRIVATE_NETWORK` | `false` | HTTP 抓取工具是否允许请求私网 / 环回 / 链路本地等受限地址（管理员也不豁免） |
+| `SFC_AI_HTTP_TEXT_MAX_BYTES` | `8192` | 取文本模式响应体上限（解压后字节数） |
+| `SFC_AI_HTTP_UPLOAD_MAX_BYTES` | `1073741824` | 作为 multipart 文件部件上传的单个网盘源文件上限（1 GiB） |
+| `SFC_AI_HTTP_DOWNLOAD_MAX_BYTES` | `1073741824` | 存盘模式单个响应体上限（1 GiB） |
+| `SFC_AI_HTTP_CONNECT_TIMEOUT` | `10s` | HTTP 抓取工具建立连接超时 |
+| `SFC_AI_HTTP_IDLE_TIMEOUT` | `30s` | HTTP 抓取工具单次读写空闲超时 |
+| `SFC_AI_HTTP_TEXT_TIMEOUT` | `60s` | 无文件上传的取文本请求总超时 |
+| `SFC_AI_HTTP_UPLOAD_TIMEOUT` | `900s` | 包含网盘文件上传的请求总超时 |
+| `SFC_AI_HTTP_DOWNLOAD_TIMEOUT` | `900s` | 存盘模式接收响应的总超时 |
+| `SFC_AI_HTTP_TEMP_DIR` | 空 | 存盘临时文件目录；留空使用 `java.io.tmpdir` |
 
 > `spring.ai.session.allow-system-messages=false` 固定写在 `application.yml`；compaction（20 轮触发 / 保留 10 轮 /
 > 异步）当前为 `ChatClientService` 代码常量，均**不是**环境变量。
+
+### 内建 HTTP 抓取工具
+
+`tool/HttpFetchTools` 注册两个不接入离线下载的内建工具，均支持自定义请求方法、请求头和请求体：
+
+| 工具 | 行为 |
+|---|---|
+| `http_fetch_text` | 发起 HTTP 请求并返回 JSON `{status, finalUrl, contentType, body}`（未跟随的 3xx 另含 `location`）。只适合小文本响应：默认上限 8 KiB，超过上限、非文本 `Content-Type` 或正文含 NUL 字节时报错并提示改用存盘工具 |
+| `http_fetch_to_netdisk` | 发起 HTTP 请求并把响应正文保存到网盘。任何状态码只要正文非空都保存（结果带 `status` 与落盘位置），空正文不写盘；默认拒绝覆盖同名文件，`overwrite=true` 才覆盖；目标目录不存在时自动创建 |
+
+公共能力：
+
+- 方法：`GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS`；原始文本请求体（默认 `text/plain; charset=UTF-8`）与 multipart 请求互斥。
+- multipart/form-data：单个来自网盘的文件部件（`uploadDisk`/`uploadPath`/`uploadName`，经 `sfc-remote-client` 流式读取，默认上限 1 GiB）及可选普通文本表单字段。
+- 请求头：任意端到端头（含 `Authorization`、`Cookie`），不会自动携带当前用户凭证，也不维护跨调用 Cookie 会话；`Host`、`Content-Length`、`Connection`、`Transfer-Encoding`、`Accept-Encoding` 等协议控制头由系统管理。
+- 安全：仅允许 http/https；默认拒绝私网 / 环回 / 链路本地 / CGNAT 等受限地址，按解析地址绑定 DNS 防重绑定；无请求体时最多跟随 5 跳重定向并逐跳重新校验，跨源剥离 `Authorization` / `Cookie`，带请求体不跟随并返回 `Location`。
+- 存盘：先完整下载到本地临时文件，成功后上传 core，失败或超限清理临时文件；`http_fetch_to_netdisk` 与 `http_fetch_text` 均不标 `@SensitiveTool`，不触发确认弹窗。
 
 ### 旧数据说明
 
