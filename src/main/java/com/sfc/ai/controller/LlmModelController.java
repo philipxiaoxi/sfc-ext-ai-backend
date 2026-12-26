@@ -68,7 +68,7 @@ public class LlmModelController {
 
     /**
      * 新增或修改模型。
-     * 若关联了有效提供商，则校验该提供商写权限并将模型 uid 与提供商对齐；公共（uid=0）仅限管理员写入。
+     * 模型必须关联已存在的提供商，保存前校验该提供商写权限并将模型 uid 与提供商对齐；公共（uid=0）仅限管理员写入。
      *
      * @param model 模型实体
      * @return 保存后的模型实体
@@ -83,22 +83,15 @@ public class LlmModelController {
             SfcUIDValidator.validateWithException(existing.getUid(), true);
         }
         Long providerId = model.getLlmProviderId();
-        if (providerId != null && providerId != 0L) {
-            LlmProvider provider = llmProviderService.findById(providerId);
-            if (provider == null) {
-                throw new SfcJsonException(SfcCommonError.RESOURCE_NOT_FOUND);
-            }
-            SfcUIDValidator.validateWithException(provider.getUid(), true);
-            model.setUid(provider.getUid());
-        } else {
-            if (model.getUid() == null) {
-                model.setUid(SfcCurrentUserSupport.getCurrentUid());
-            }
-            if (model.getUid() == null) {
-                throw new SfcJsonException(SfcCommonError.SYSTEM_FORBIDDEN);
-            }
-            SfcUIDValidator.validateWithException(model.getUid(), true);
+        if (providerId == null || providerId == 0L) {
+            throw new SfcJsonException(400, "模型必须关联有效的提供商");
         }
+        LlmProvider provider = llmProviderService.findById(providerId);
+        if (provider == null) {
+            throw new SfcJsonException(SfcCommonError.RESOURCE_NOT_FOUND);
+        }
+        SfcUIDValidator.validateWithException(provider.getUid(), true);
+        model.setUid(provider.getUid());
         llmModelService.save(model);
         return SfcJsonResult.getInstance(model);
     }

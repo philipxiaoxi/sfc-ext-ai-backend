@@ -5,11 +5,15 @@ import com.sfc.ai.model.po.LlmProvider;
 import org.jspecify.annotations.Nullable;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.part.ReasoningPart;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.util.StringUtils;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
 
 /**
  * LLM 聊天模型适配器接口。
@@ -68,7 +72,7 @@ public interface LlmChatAdapter {
      */
     @Nullable
     default String extractReasoningContent(AssistantMessage message) {
-        return null;
+        return message.getReasoning().stream().map(ReasoningPart::text).filter(StringUtils::hasText).collect(Collectors.joining("\n"));
     }
 
     /**
