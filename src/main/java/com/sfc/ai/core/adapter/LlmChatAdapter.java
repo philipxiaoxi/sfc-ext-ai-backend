@@ -101,6 +101,19 @@ public interface LlmChatAdapter {
     }
 
     /**
+     * 判断当前适配器是否实际支持向模型发送指定媒体模态。
+     *
+     * <p>模型配置的 {@code inputModalities} 只表示模型能力声明，后端还需通过本方法确认
+     * 适配器能正确序列化对应媒体。默认不支持，具体适配器按实际实现覆盖。</p>
+     *
+     * @param modality 媒体模态标识，如 {@code image}
+     * @return 适配器支持该模态时返回 true
+     */
+    default boolean supportsInputModality(String modality) {
+        return false;
+    }
+
+    /**
      * 从模型响应的 {@link Usage} 中提取缓存命中的输入 token 数。
      * <p>
      * 默认优先读取 Spring AI 标准的 {@link Usage#getCacheReadInputTokens()}；

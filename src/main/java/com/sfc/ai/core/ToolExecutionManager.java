@@ -9,12 +9,15 @@ import com.sfc.ai.core.tool.PendingApproval;
 import com.sfc.ai.core.tool.RegisteredTool;
 import com.sfc.ai.core.tool.SensitiveToolRegistry;
 import com.sfc.ai.core.tool.ToolExecution;
+import com.sfc.ai.core.media.MediaMessageSupport;
 import com.sfc.ai.identity.SfcCurrentUserSupport;
 import com.sfc.ai.model.chat.payload.PermissionRequestPayload;
 import com.sfc.ai.model.chat.payload.ToolCallEndPayload;
 import com.sfc.ai.model.chat.payload.ToolCallStatus;
+import com.sfc.ai.model.media.MediaAttachmentVo;
 import com.sfc.ai.model.po.SensitiveToolCallRecord;
 import com.sfc.ai.service.SensitiveToolCallRecordService;
+import com.sfc.ai.tool.NetdiskImageTools;
 import com.sfc.common.model.UserPrincipal;
 import com.sfc.common.utils.SfcMapperHolder;
 import lombok.extern.slf4j.Slf4j;
@@ -191,13 +194,15 @@ public class ToolExecutionManager {
             Boolean decision = awaitApproval(pending, toolCallId);
             if (decision == null) {
                 if (announcedToolCalls.remove(toolCallId) != null) {
-                    notifyEnd(channel, toolCallId, toolName, toolInput, null, ToolCallStatus.CANCELLED, "工具调用已被取消");
+                    notifyEnd(channel, toolCallId, toolName, toolInput, null,
+                            ToolCallStatus.CANCELLED, "工具调用已被取消", List.of());
                 }
                 return "工具调用已被用户中断取消。";
             }
             if (!decision) {
                 if (announcedToolCalls.remove(toolCallId) != null) {
-                    notifyEnd(channel, toolCallId, toolName, toolInput, null, ToolCallStatus.CANCELLED, "用户拒绝了操作");
+                    notifyEnd(channel, toolCallId, toolName, toolInput, null,
+                            ToolCallStatus.CANCELLED, "用户拒绝了操作", List.of());
                 }
                 recordSensitiveCall(user, conversationId, toolName, arguments, purpose,
                         SensitiveToolCallStatus.REJECTED, false, null);
@@ -228,7 +233,11 @@ public class ToolExecutionManager {
             String result = future.get();
             if (announcedToolCalls.remove(toolCallId) != null) {
                 runningToolCalls.remove(toolCallId);
-                notifyEnd(channel, toolCallId, toolName, toolInput, result, ToolCallStatus.SUCCESS, null);
+                List<MediaAttachmentVo> attachments = NetdiskImageTools.TOOL_NAME.equals(toolName)
+                        ? MediaMessageSupport.extractAttachmentsFromToolResult(result)
+                        : List.of();
+                notifyEnd(channel, toolCallId, toolName, toolInput, result,
+                        ToolCallStatus.SUCCESS, null, attachments);
                 if (isSensitive) {
                     recordSensitiveCall(user, conversationId, toolName, arguments, purpose,
                             approvedByUser ? SensitiveToolCallStatus.APPROVED_EXECUTED : SensitiveToolCallStatus.AUTO_EXECUTED,
@@ -252,7 +261,8 @@ public class ToolExecutionManager {
                 runningToolCalls.remove(toolCallId);
                 Throwable cause = e.getCause();
                 String errorMessage = cause != null ? cause.getMessage() : e.getMessage();
-                notifyEnd(channel, toolCallId, toolName, toolInput, null, ToolCallStatus.ERROR, errorMessage);
+                notifyEnd(channel, toolCallId, toolName, toolInput, null,
+                        ToolCallStatus.ERROR, errorMessage, List.of());
                 if (isSensitive) {
                     recordSensitiveCall(user, conversationId, toolName, arguments, purpose,
                             approvedByUser ? SensitiveToolCallStatus.APPROVED_EXECUTED : SensitiveToolCallStatus.AUTO_EXECUTED,
@@ -364,7 +374,8 @@ public class ToolExecutionManager {
     }
 
     private void notifyEnd(MessageChannel channel, String toolCallId, String toolName,
-                           String toolInput, String result, ToolCallStatus status, String errorMessage) {
+                           String toolInput, String result, ToolCallStatus status, String errorMessage,
+                           List<MediaAttachmentVo> attachments) {
         ToolCallEndPayload payload = new ToolCallEndPayload();
         payload.setId(toolCallId);
         payload.setName(toolName);
@@ -382,6 +393,7 @@ public class ToolExecutionManager {
         }
         payload.setStatus(status);
         payload.setErrorMessage(errorMessage);
+        payload.setAttachments(attachments);
         channel.send(LlmMessageType.TOOL_CALL_END, payload);
         log.debug("工具调用完成 id: {} name: {} status: {}", toolCallId, toolName, status);
     }

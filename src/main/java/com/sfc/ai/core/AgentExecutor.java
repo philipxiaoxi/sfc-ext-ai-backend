@@ -285,8 +285,10 @@ public class AgentExecutor {
             return;
         }
         ChatPayload chatData = SfcMapperHolder.mapper.convertValue(request.getData(), ChatPayload.class);
-        if (chatData.getModelId() == null || chatData.getContent() == null) {
-            channel.sendError("CHAT 消息缺少 modelId 或 content");
+        boolean noContent = chatData.getContent() == null;
+        boolean noAttachments = chatData.getAttachments() == null || chatData.getAttachments().isEmpty();
+        if (chatData.getModelId() == null || (noContent && noAttachments)) {
+            channel.sendError("CHAT 消息缺少 modelId，或正文与附件同时为空");
             return;
         }
         try {

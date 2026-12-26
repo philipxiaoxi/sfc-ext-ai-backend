@@ -185,6 +185,10 @@ java -jar target/sfc-ai-service-1.0.0.jar
 | `SFC_LOCAL_ENABLED` / `SFC_LOCAL_REGISTRY_ADDR` / `SFC_LOCAL_REGISTRY_PASSWORD` | `true` / `localhost:8087` / `114514` | 默认 local 注册中心（compose 改用 Nacos） |
 | `NACOS_ENABLED` / `NACOS_SERVER_ADDR` / `NACOS_USERNAME` / `NACOS_PASSWORD` | `false` / `127.0.0.1:8848` / 空 / 空 | 可选 Nacos 注册中心（compose 已配置） |
 | `SFC_INTERNAL_KEY` | 空 | 内部接口共享密钥；必须与 `sfc-core` 的 `sfc.internal.key` 一致 |
+| `SFC_AI_ATTACHMENT_STORAGE_DOMAIN` | `ai_chat` | 直接送入模型的附件使用的 core `AttachStorage` 存储域；由 AI 服务通过通用外部注册接口声明 |
+| `SFC_AI_ATTACHMENT_IMAGE_MAX_PER_TURN` | `4` | 每个用户轮次最多新增的图片数（显式附图与工具读图合计） |
+| `SFC_AI_ATTACHMENT_IMAGE_MAX_SINGLE_BYTES` | `10485760` | 单张图片最大原始字节数（10 MiB） |
+| `SFC_AI_ATTACHMENT_IMAGE_MAX_TOTAL_BYTES` | `20971520` | 每个用户轮次新增图片的合计最大原始字节数（20 MiB） |
 | `SFC_AI_BASE64_MAX_SOURCE_BYTES` | `8192` | 独立转码工具直接返回 Base64 正文时的最大源字节数（文本按 UTF-8 字节、文件按实际读取字节）；存盘工具与 HTTP 引用不受此限制 |
 | `SFC_AI_HTTP_ALLOW_PRIVATE_NETWORK` | `false` | HTTP 抓取工具是否允许请求私网 / 环回 / 链路本地等受限地址（管理员也不豁免） |
 | `SFC_AI_HTTP_TEXT_MAX_BYTES` | `8192` | 取文本模式响应体上限（解压后字节数） |
@@ -200,6 +204,15 @@ java -jar target/sfc-ai-service-1.0.0.jar
 
 > `spring.ai.session.allow-system-messages=false` 固定写在 `application.yml`；compaction（20 轮触发 / 保留 10 轮 /
 > 异步）当前为 `ChatClientService` 代码常量，均**不是**环境变量。
+
+### 图片附件与读图
+
+- 模型需在 `inputModalities` 中声明 `image`，并且当前适配器实际支持图片序列化，才可接收图片或启用读图工具。OpenAI 兼容适配器与 DeepSeek 适配器都使用 Spring AI OpenAI 兼容多模态客户端。
+- 用户可在对话框中显式附加图片：从公共/私人网盘选择，或本地上传（仅登录用户可上传，归属上传者，首次发送时绑定会话）。AI 也可调用只读工具 `read_netdisk_image` 读取当前用户有权访问的网盘图片。
+- 所有直接送入模型的图片都会复制或上传到 `sfc.ai.attachment.storage-domain` 指定的 core `AttachStorage` 存储域（默认 `ai_chat`）。该存储域的 ID、名称和描述由 AI 服务拥有，服务通过 core 通用外部注册接口幂等注册；core 将外部定义持久化到自己的数据库，不再包含 AI 专属注册代码。AI 服务启动时尽力注册（失败不阻断启动），每次实际访问 AttachStorage 前确保注册成功，失败不缓存并允许后续重试。AI 服务在 `ai_attachment` 表维护附件 ID、上传者、所属会话、MIME、字节数与存储路径，`conversationId` 已建索引并预留按会话查询能力。附件当前永久保留、不自动清理。
+- Spring AI Session 只保存附件引用元数据，不保存媒体字节；每次模型调用前由 `MediaMessageHydrator` 按引用从 AttachStorage 装配 `Media`。图片会留在活动上下文中直到压缩淘汰，历史页与模型上下文读取同一份不可变附件。
+- 每个用户轮次显式附图和工具读图合计最多 4 张、单图不超过 10 MiB、合计不超过 20 MiB；原图直传，不缩放/转码。按文件内容魔数识别 JPEG、PNG、WebP、GIF，其他格式拒绝。允许只发图片不写正文。
+- 当前会话活动上下文含图片时，后端拒绝切换到不支持图片的模型继续对话；需要新开会话或继续使用支持图片的模型。正文与附件接口分别为 `POST /api/ai/attachment/upload`（multipart 字段 `file`）和 `GET /api/ai/attachment/content?attachmentId=`。
 
 ### 内建 Base64 工具
 
@@ -367,6 +380,9 @@ java -jar target/sfc-ai-service-1.0.0.jar
 
 **会话历史：** `GET /api/ai/conversation/list`、`GET /api/ai/conversation/messages?conversationId=`
 （字段与迁移前一致；无删除/分页接口）。
+
+**对话附件：** `POST /api/ai/attachment/upload`（仅登录用户，multipart 字段 `file`）、
+`GET /api/ai/attachment/content?attachmentId=`（按会话或待发送附件的归属鉴权）。
 
 ## 技术栈
 

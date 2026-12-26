@@ -3,6 +3,7 @@ package com.sfc.ai.core;
 import com.sfc.ai.core.adapter.LlmChatAdapter;
 import com.sfc.ai.core.adapter.LlmChatAdapterRegistry;
 import com.sfc.ai.core.advisor.MessageConvertAdvisor;
+import com.sfc.ai.core.media.MediaMessageHydrator;
 import com.sfc.ai.model.po.LlmModel;
 import com.sfc.ai.model.po.LlmProvider;
 import com.sfc.ai.tool.CommonTools;
@@ -68,6 +69,9 @@ public class ChatClientService {
     /** 内建通用工具集。 */
     private final CommonTools commonTools;
 
+    /** 模型调用前按附件引用装配媒体的组件。 */
+    private final MediaMessageHydrator mediaMessageHydrator;
+
     /**
      * 会话记忆相关的 Advisor 列表（{@code SessionTurnAdvisor} 与 {@code SessionMemoryAdvisor}）。
      * 构造时创建一次，线程安全且可在多次 ChatClient 构建间复用。
@@ -80,10 +84,13 @@ public class ChatClientService {
      * @param adapterRegistry 适配器注册表
      * @param commonTools     内建通用工具集
      * @param sessionService  Spring AI 会话服务，用于构建会话记忆 Advisor
+     * @param mediaMessageHydrator 模型调用前媒体装配组件
      */
-    public ChatClientService(LlmChatAdapterRegistry adapterRegistry, CommonTools commonTools, SessionService sessionService) {
+    public ChatClientService(LlmChatAdapterRegistry adapterRegistry, CommonTools commonTools,
+                             SessionService sessionService, MediaMessageHydrator mediaMessageHydrator) {
         this.adapterRegistry = adapterRegistry;
         this.commonTools = commonTools;
+        this.mediaMessageHydrator = mediaMessageHydrator;
         this.sessionAdvisors = SessionAdvisors.builder(sessionService)
                 .compaction(new TurnCountTrigger(COMPACTION_TRIGGER_TURNS),
                         WindowCompactionStrategy.builder().lastTurns(COMPACTION_RETAIN_TURNS).build())
@@ -126,7 +133,7 @@ public class ChatClientService {
         List<Advisor> advisors = new ArrayList<>(sessionAdvisors.size() + 2);
         advisors.add(toolCallingAdvisor);
         advisors.addAll(sessionAdvisors);
-        advisors.add(new MessageConvertAdvisor(adapter));
+        advisors.add(new MessageConvertAdvisor(adapter, mediaMessageHydrator));
 
         ChatClient.Builder builder = ChatClient.builder(chatModel)
                 .defaultAdvisors(advisors.toArray(Advisor[]::new));

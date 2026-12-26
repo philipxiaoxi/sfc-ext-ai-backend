@@ -1,6 +1,7 @@
 package com.sfc.ai;
 
 import com.sfc.ai.config.AiMcpProperties;
+import com.sfc.ai.config.AiAttachmentProperties;
 import com.sfc.ai.config.AiBase64Properties;
 import com.sfc.ai.config.AiLlmProperties;
 import com.sfc.ai.config.AiHttpProperties;
@@ -21,12 +22,19 @@ import com.sfc.ai.core.llm.LlmModelDiscoveryService;
 import com.sfc.ai.core.llm.LlmModelListClient;
 import com.sfc.ai.core.llm.LlmModelMetadataCacheService;
 import com.sfc.ai.core.llm.OpenRouterModelMetadataClient;
+import com.sfc.ai.core.media.ImageMediaInputPolicy;
+import com.sfc.ai.core.media.MediaCapabilitySupport;
+import com.sfc.ai.core.media.MediaConversationSupport;
+import com.sfc.ai.core.media.MediaInputPolicyRegistry;
+import com.sfc.ai.core.media.MediaMessageHydrator;
 import com.sfc.ai.core.session.AiTurnRecordService;
 import com.sfc.ai.core.session.SessionToolCallCompensator;
 import com.sfc.ai.service.impl.AiConversationServiceImpl;
+import com.sfc.ai.service.impl.AiAttachmentServiceImpl;
 import com.sfc.ai.service.impl.AiMcpServerServiceImpl;
 import com.sfc.ai.service.impl.AiUserMcpPreferenceServiceImpl;
 import com.sfc.ai.service.impl.LlmModelServiceImpl;
+import com.sfc.ai.service.AiAttachmentStorageRegistrar;
 import com.sfc.ai.service.impl.LlmProviderServiceImpl;
 import com.sfc.ai.service.impl.SensitiveToolCallRecordServiceImpl;
 import com.sfc.ai.core.tool.SensitiveToolRegistry;
@@ -36,6 +44,7 @@ import com.sfc.ai.tool.Base64SaveTools;
 import com.sfc.ai.tool.Base64Tools;
 import com.sfc.ai.tool.HttpFetchTools;
 import com.sfc.ai.tool.NetDiskTools;
+import com.sfc.ai.tool.NetdiskImageTools;
 import com.sfc.ai.tool.TextSearchTools;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
@@ -54,8 +63,12 @@ import org.springframework.context.annotation.Import;
  * 该文件已随「去插件化」删除）。</p>
  */
 @Configuration
-@EnableConfigurationProperties({AiMcpProperties.class, AiBase64Properties.class, AiLlmProperties.class, AiHttpProperties.class})
+@EnableConfigurationProperties({AiMcpProperties.class, AiBase64Properties.class, AiLlmProperties.class,
+        AiHttpProperties.class, AiAttachmentProperties.class})
 @Import({
+        AiAttachmentController.class,
+        AiAttachmentServiceImpl.class,
+        AiAttachmentStorageRegistrar.class,
         LlmProviderController.class,
         LlmModelController.class,
         LlmProviderServiceImpl.class,
@@ -87,6 +100,12 @@ import org.springframework.context.annotation.Import;
         HttpFetchTools.class,
         Base64Tools.class,
         Base64SaveTools.class,
+        NetdiskImageTools.class,
+        ImageMediaInputPolicy.class,
+        MediaInputPolicyRegistry.class,
+        MediaCapabilitySupport.class,
+        MediaMessageHydrator.class,
+        MediaConversationSupport.class,
         ConversationTitleGenerator.class,
         ChatRunner.class,
         LlmResolver.class,

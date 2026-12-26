@@ -66,6 +66,17 @@ public class OpenAiChatAdapter implements LlmChatAdapter {
                 .build();
     }
 
+    /**
+     * OpenAI 兼容客户端支持以 image_url 内容部件发送图片。
+     *
+     * @param modality 媒体模态标识
+     * @return 图片模态返回 true，其余暂不支持
+     */
+    @Override
+    public boolean supportsInputModality(String modality) {
+        return "image".equalsIgnoreCase(modality);
+    }
+
     @Nullable
     @Override
     public Long extractCachedInputTokens(@Nullable Usage usage) {

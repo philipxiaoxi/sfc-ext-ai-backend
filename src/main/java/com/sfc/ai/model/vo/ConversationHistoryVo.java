@@ -26,4 +26,7 @@ public class ConversationHistoryVo {
 
     /** 当前会话累计 Token 用量及最近一次上下文占用快照；无统计记录时为 null */
     private UsageUpdatePayload usage;
+
+    /** 当前活动上下文仍引用的媒体模态列表（压缩淘汰后的旧图片不计入） */
+    private List<String> activeModalities;
 }

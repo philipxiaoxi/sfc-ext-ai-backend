@@ -1,6 +1,7 @@
 package com.sfc.ai.model.vo;
 
 import com.sfc.ai.model.chat.payload.UsageUpdatePayload;
+import com.sfc.ai.model.media.MediaAttachmentVo;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -80,6 +81,9 @@ public class HistoryMessageVo {
 
     /** 本轮 Token 用量与最新上下文快照（done），缺失时为 null */
     private UsageUpdatePayload usage;
+
+    /** 该用户消息或工具调用直接送入模型的媒体附件；仅用户消息与工具条目可能携带 */
+    private List<MediaAttachmentVo> attachments;
 
     public static HistoryMessageVo user(String content) {
         HistoryMessageVo vo = new HistoryMessageVo();

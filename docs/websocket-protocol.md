@@ -125,14 +125,29 @@ WebSocket 前端使用查询参数），再注入 `X-Sfc-Uid` 信任头：有效
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `modelId` | `Long` | 是 | 模型 ID（对应 `LlmModel.id`） |
-| `content` | `String` | 是 | 聊天消息内容 |
+| `content` | `String` | 有附件时可为空 | 聊天消息内容；仅有图片时可为空字符串 |
+| `attachments` | `MediaAttachmentRef[]` | 否 | 本轮显式附图引用；纯文本消息可省略。每轮显式附图与 AI 读图合计最多 4 张、单图 ≤10 MiB、合计 ≤20 MiB |
 
 ```json
 {
   "type": "CHAT",
   "data": {
     "modelId": 1,
-    "content": "你好"
+    "content": "看看这张图",
+    "attachments": [
+      {
+        "modality": "image",
+        "source": "netdisk",
+        "disk": "private",
+        "path": "/相册",
+        "name": "cat.png"
+      },
+      {
+        "modality": "image",
+        "source": "attachment",
+        "attachmentId": "已上传返回的附件ID"
+      }
+    ]
   }
 }
 ```
@@ -444,6 +459,7 @@ WebSocket 前端使用查询参数），再注入 `X-Sfc-Uid` 信任头：有效
 | `result` | `String` | 工具执行结果（`SUCCESS` 时有值） |
 | `status` | `String` | 工具调用执行状态：`SUCCESS`（成功） / `ERROR`（异常失败） / `CANCELLED`（被用户中断） |
 | `errorMessage` | `String` | 错误信息（`ERROR` 或 `CANCELLED` 时有值） |
+| `attachments` | `MediaAttachmentVo[]` | 可选；`read_netdisk_image` 成功读取并加入会话上下文的图片元数据 |
 
 ```json
 {

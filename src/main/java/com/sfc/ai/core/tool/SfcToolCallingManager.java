@@ -3,8 +3,13 @@ package com.sfc.ai.core.tool;
 import com.sfc.ai.constant.LlmMessageType;
 import com.sfc.ai.core.ToolExecutionManager;
 import com.sfc.ai.core.channel.MessageChannel;
+import com.sfc.ai.core.media.MediaMessageSupport;
+import com.sfc.ai.core.media.MediaToolContext;
+import com.sfc.ai.core.media.MediaTurnBudget;
 import com.sfc.ai.core.session.AiTurnGroupTracker;
 import com.sfc.ai.model.chat.payload.ToolCallStartPayload;
+import com.sfc.ai.model.media.MediaAttachmentVo;
+import com.sfc.ai.tool.NetdiskImageTools;
 import com.sfc.common.model.UserPrincipal;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.logging.Log;
@@ -14,6 +19,8 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.part.TextPart;
+import org.springframework.ai.chat.messages.part.ToolResultPart;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.model.ToolContext;
@@ -89,6 +96,9 @@ public class SfcToolCallingManager implements ToolCallingManager {
     /** 当前轮次的连续折叠组计时器，用于记录工具调用所属分组的耗时 */
     private final AiTurnGroupTracker turnGroupTracker;
 
+    /** 当前轮次共享的媒体输入限额 */
+    private final MediaTurnBudget mediaTurnBudget;
+
     /**
      * 构造工具调用管理器。
      *
@@ -102,6 +112,7 @@ public class SfcToolCallingManager implements ToolCallingManager {
      * @param pendingOps                     待批准的操作列表
      * @param fullAuthMode                   是否完全授权模式，开启后敏感工具直接执行无需用户批准
      * @param conversationId                 当前 AI 会话 ID，用于敏感工具调用记录
+     * @param mediaTurnBudget                当前轮次共享的媒体输入限额
      * @param turnGroupTracker               当前轮次的连续折叠组计时器
      */
     public SfcToolCallingManager(ToolCallbackResolver toolCallbackResolver,
@@ -113,6 +124,7 @@ public class SfcToolCallingManager implements ToolCallingManager {
                                  List<PendingApproval> pendingOps,
                                  boolean fullAuthMode,
                                  String conversationId,
+                                 MediaTurnBudget mediaTurnBudget,
                                  AiTurnGroupTracker turnGroupTracker) {
         this.toolCallbackResolver = toolCallbackResolver;
         this.toolExecutionExceptionProcessor = toolExecutionExceptionProcessor;
@@ -123,6 +135,7 @@ public class SfcToolCallingManager implements ToolCallingManager {
         this.pendingOps = pendingOps;
         this.fullAuthMode = fullAuthMode;
         this.conversationId = conversationId;
+        this.mediaTurnBudget = mediaTurnBudget;
         this.turnGroupTracker = turnGroupTracker;
     }
 
@@ -154,7 +167,7 @@ public class SfcToolCallingManager implements ToolCallingManager {
         ToolContext toolContext = buildToolContext(prompt, fullAuthMode);
         List<ToolCallback> toolCallbacks = resolveToolCallbacks(prompt);
 
-        List<ToolResponseMessage.ToolResponse> toolResponses = new ArrayList<>();
+        List<ToolResultPart> toolResultParts = new ArrayList<>();
         Boolean returnDirect = null;
 
         for (AssistantMessage.ToolCall toolCall : toolCalls) {
@@ -191,13 +204,17 @@ public class SfcToolCallingManager implements ToolCallingManager {
             String toolCallResult = executeSingleToolCall(toolCallback, toolCall.id(), toolName,
                     finalToolInputArguments, toolContext);
 
-            toolResponses.add(new ToolResponseMessage.ToolResponse(toolCall.id(), toolName,
-                    toolCallResult != null ? toolCallResult : ""));
+            List<MediaAttachmentVo> attachments = NetdiskImageTools.TOOL_NAME.equals(toolName)
+                    ? MediaMessageSupport.extractAttachmentsFromToolResult(toolCallResult)
+                    : List.of();
+            toolResultParts.add(new ToolResultPart(toolCall.id(), toolName,
+                    List.of(TextPart.of(toolCallResult != null ? toolCallResult : "")),
+                    false, null, MediaMessageSupport.toToolAttributes(attachments)));
         }
 
+        ToolResponseMessage toolResponseMessage = ToolResponseMessage.builder().results(toolResultParts).build();
         List<Message> conversationHistory = buildConversationHistoryAfterToolExecution(
-                prompt.getInstructions(), assistantMessage,
-                ToolResponseMessage.builder().responses(toolResponses).build());
+                prompt.getInstructions(), assistantMessage, toolResponseMessage);
 
         return ToolExecutionResult.builder()
                 .conversationHistory(conversationHistory)
@@ -247,13 +264,15 @@ public class SfcToolCallingManager implements ToolCallingManager {
      * @param prompt 当前请求的 Prompt
      * @return 工具上下文
      */
-    private static ToolContext buildToolContext(Prompt prompt, boolean fullAuthMode) {
+    private ToolContext buildToolContext(Prompt prompt, boolean fullAuthMode) {
         Map<String, Object> toolContextMap = new HashMap<>();
         if (prompt.getOptions() instanceof ToolCallingChatOptions toolCallingChatOptions
                 && !CollectionUtils.isEmpty(toolCallingChatOptions.getToolContext())) {
             toolContextMap = new HashMap<>(toolCallingChatOptions.getToolContext());
         }
         toolContextMap.put("fullAuthMode", fullAuthMode);
+        toolContextMap.put(MediaToolContext.TOOL_CONTEXT_KEY,
+                new MediaToolContext(conversationId, user, mediaTurnBudget));
         return new ToolContext(toolContextMap);
     }
 

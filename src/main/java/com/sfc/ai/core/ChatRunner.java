@@ -2,9 +2,15 @@ package com.sfc.ai.core;
 
 import com.sfc.ai.constant.AiTurnStatus;
 import com.sfc.ai.constant.LlmMessageType;
+import com.sfc.ai.constant.MediaModality;
 import com.sfc.ai.core.adapter.LlmChatAdapter;
 import com.sfc.ai.core.advisor.TokenUsageAdvisor;
 import com.sfc.ai.core.channel.MessageChannel;
+import com.sfc.ai.core.media.MediaCapabilitySupport;
+import com.sfc.ai.core.media.MediaConversationSupport;
+import com.sfc.ai.core.media.MediaInputPolicyRegistry;
+import com.sfc.ai.core.media.MediaMessageSupport;
+import com.sfc.ai.core.media.MediaTurnBudget;
 import com.sfc.ai.core.mcp.McpClientManager;
 import com.sfc.ai.core.session.AiTurnRecordService;
 import com.sfc.ai.core.tool.FallbackToolCallbackResolver;
@@ -20,13 +26,19 @@ import com.sfc.ai.model.chat.payload.TextPayload;
 import com.sfc.ai.model.chat.payload.UsageUpdatePayload;
 import com.sfc.ai.model.chat.session.AiTokenUsage;
 import com.sfc.ai.model.chat.session.AiTurnTerminal;
+import com.sfc.ai.model.media.MediaAttachmentRef;
+import com.sfc.ai.model.media.MediaAttachmentVo;
+import com.sfc.ai.model.po.AiAttachment;
 import com.sfc.ai.service.AiConversationService;
+import com.sfc.ai.service.AiAttachmentService;
+import com.sfc.common.exception.SfcJsonException;
 import com.sfc.common.model.UserPrincipal;
 import com.sfc.common.utils.SfcStringUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.tool.ToolCallback;
@@ -34,8 +46,10 @@ import org.springframework.ai.tool.execution.DefaultToolExecutionExceptionProces
 import reactor.core.publisher.Flux;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -61,6 +75,10 @@ public class ChatRunner {
     private final AiConversationService aiConversationService;
     private final AiTurnRecordService turnRecordService;
     private final McpClientManager mcpClientManager;
+    private final AiAttachmentService attachmentService;
+    private final MediaInputPolicyRegistry mediaInputPolicyRegistry;
+    private final MediaCapabilitySupport mediaCapabilitySupport;
+    private final MediaConversationSupport mediaConversationSupport;
 
     /**
      * 执行一次 CHAT 请求的全流程。
@@ -87,11 +105,39 @@ public class ChatRunner {
         LlmResolver.LlmContext ctx = llmResolver.resolve(
                 chatData.getModelId(), sessionContext.getUser());
 
+        String userContent = chatData.getContent();
+        List<MediaAttachmentRef> attachmentRefs = chatData.getAttachments() == null
+                ? List.of() : chatData.getAttachments();
+        if (!SfcStringUtils.hasText(userContent) && attachmentRefs.isEmpty()) {
+            throw new SfcJsonException(400, "聊天内容与附件不能同时为空");
+        }
+
+        String conversationId = sessionContext.getConversationId();
+        // 1.1 在产生标题、时间戳等副作用前校验媒体能力，并确认会话既有上下文可由当前模型继续处理。
+        Set<MediaModality> requestedModalities = new LinkedHashSet<>();
+        for (MediaAttachmentRef ref : attachmentRefs) {
+            if (ref == null) {
+                throw new SfcJsonException(400, "附件引用不能为空");
+            }
+            requestedModalities.add(mediaInputPolicyRegistry.require(ref.getModality()).modality());
+        }
+        mediaCapabilitySupport.validateExplicitMedia(ctx.model(), ctx.adapter(), requestedModalities);
+        mediaCapabilitySupport.validateActiveContext(ctx.model(), ctx.adapter(),
+                mediaConversationSupport.getActiveModalities(conversationId));
+
+        // 1.2 解析并绑定本轮显式附件（网盘图片在此复制进 AttachStorage，本地上传附件在此绑定会话）。
+        MediaTurnBudget mediaTurnBudget = new MediaTurnBudget(mediaInputPolicyRegistry);
+        UserPrincipal currentUser = sessionContext.getUser();
+        List<AiAttachment> resolvedAttachments = attachmentService.resolveForTurn(
+                attachmentRefs, conversationId, currentUser, mediaTurnBudget);
+        List<MediaAttachmentVo> attachmentVos = resolvedAttachments.stream()
+                .map(MediaAttachmentVo::from)
+                .toList();
+
         // 2. 收到用户消息后立即刷新会话目录的 updateAt，使对话列表尽快按最近活跃排序；
         //    若目录记录尚不存在（异常情况）仅告警，不阻断本次对话。
         boolean isFirstChat = sessionContext.isFirstChat();
         sessionContext.markFirstChatDone();
-        String conversationId = sessionContext.getConversationId();
         try {
             aiConversationService.updateUpdateAt(conversationId);
         } catch (Exception e) {
@@ -100,7 +146,8 @@ public class ChatRunner {
         // 2.1 首聊标题副作用（先记录 isFirstChat，再 mark，再 fire；保留原 handleChat 顺序）
         CompletableFuture<?> titleFuture;
         if (isFirstChat) {
-            titleFuture = titleGenerator.fireIfNew(channel, sessionContext, chatData.getContent(), ctx, config.isAutoGenerateTitle());
+            String titleSource = SfcStringUtils.hasText(userContent) ? userContent : "用户发送了图片";
+            titleFuture = titleGenerator.fireIfNew(channel, sessionContext, titleSource, ctx, config.isAutoGenerateTitle());
         } else {
             titleFuture = CompletableFuture.completedFuture(null);
         }
@@ -116,10 +163,12 @@ public class ChatRunner {
         long startTime = System.currentTimeMillis();
 
         // 4. 工具聚合 + ToolCallingManager
-        UserPrincipal currentUser = sessionContext.getUser();
         List<ToolCallback> allTools = new ArrayList<>();
         allTools.addAll(registeredTools.values());
         allTools.addAll(toolProvider.allToolCallbacks());
+        if (mediaCapabilitySupport.supports(ctx.model(), ctx.adapter(), MediaModality.IMAGE)) {
+            allTools.addAll(toolProvider.imageReadToolCallbacks());
+        }
         // 4.1 加载当前用户已启用的 MCP 服务工具（单个 MCP 故障降级跳过并通知前端）
         if (currentUser != null && currentUser.getId() != null) {
             McpClientManager.McpToolResolutionResult mcpResult =
@@ -138,6 +187,7 @@ public class ChatRunner {
                 sensitiveToolRegistry, pendingOps,
                 config.isFullAuthMode(),
                 sessionContext.getConversationId(),
+                mediaTurnBudget,
                 sessionContext.getTurnGroupTracker());
 
         // 5. ChatClient 构造（接入 Spring AI Session 记忆与每步 LLM 调用的 Token 采集 Advisor）
@@ -161,13 +211,14 @@ public class ChatRunner {
 
         // 6. 订阅流（与原 AgentExecutor.handleChat 顺序 1:1 平移，不重排算子）
         // 用户名经 SfcCurrentUserSupport 取展示名：微服务侧身份只有 uid 时不会 NPE，退化为 "uid:<id>"
+        UserMessage userMessage = MediaMessageSupport.buildUserMessage(userContent, attachmentVos);
         Prompt prompt = Prompt.builder()
                 .messages(SystemMessage.builder()
-                        .text(SYSTEM_PROMPT_PREFIX + SfcCurrentUserSupport.displayName(sessionContext.getUser()))
-                        .build())
+                                .text(SYSTEM_PROMPT_PREFIX + SfcCurrentUserSupport.displayName(sessionContext.getUser()))
+                                .build(),
+                        userMessage)
                 .build();
         sessionContext.setDisposable(chatClient.prompt(prompt)
-                .user(chatData.getContent())
                 .stream()
                 .chatResponse()
                 .filter(msg -> !msg.getResults().isEmpty())
