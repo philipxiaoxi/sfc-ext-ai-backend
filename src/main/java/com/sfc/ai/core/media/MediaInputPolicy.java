@@ -2,6 +2,9 @@ package com.sfc.ai.core.media;
 
 import com.sfc.ai.constant.MediaModality;
 import org.jspecify.annotations.Nullable;
+import org.springframework.core.io.Resource;
+
+import java.io.IOException;
 
 /**
  * 一种媒体模态接入模型输入时的策略。
@@ -42,9 +45,10 @@ public interface MediaInputPolicy {
     /**
      * 根据文件内容识别允许直接送入模型的 MIME 类型。
      *
-     * @param content 原始文件字节
+     * @param content 待识别的文件资源，实现应按需有界读取
      * @return 识别出的 MIME 类型；不属于该模态允许格式时返回 null
+     * @throws IOException 读取文件内容失败时抛出
      */
     @Nullable
-    String detectMimeType(byte[] content);
+    String detectMimeType(Resource content) throws IOException;
 }

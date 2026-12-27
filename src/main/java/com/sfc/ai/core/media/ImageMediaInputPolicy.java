@@ -3,7 +3,10 @@ package com.sfc.ai.core.media;
 import com.sfc.ai.config.AiAttachmentProperties;
 import com.sfc.ai.constant.MediaModality;
 import org.jspecify.annotations.Nullable;
+import org.springframework.core.io.Resource;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -12,6 +15,9 @@ import java.nio.charset.StandardCharsets;
  * <p>按文件内容魔数识别 JPEG、PNG、WebP、GIF，不信任文件名扩展名或客户端声明的 MIME。</p>
  */
 public class ImageMediaInputPolicy implements MediaInputPolicy {
+
+    /** 图片格式识别所需读取的最大文件头字节数。 */
+    private static final int MAX_HEADER_BYTES = 12;
 
     private static final byte[] PNG_SIGNATURE = new byte[]{
             (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
@@ -50,23 +56,30 @@ public class ImageMediaInputPolicy implements MediaInputPolicy {
     }
 
     @Override
-    public @Nullable String detectMimeType(byte[] content) {
-        if (content == null || content.length < 3) {
+    public @Nullable String detectMimeType(Resource content) throws IOException {
+        if (content == null) {
             return null;
         }
-        if (startsWith(content, new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF})) {
+        byte[] header;
+        try (InputStream input = content.getInputStream()) {
+            header = input.readNBytes(MAX_HEADER_BYTES);
+        }
+        if (header.length < 3) {
+            return null;
+        }
+        if (startsWith(header, new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF})) {
             return "image/jpeg";
         }
-        if (startsWith(content, PNG_SIGNATURE)) {
+        if (startsWith(header, PNG_SIGNATURE)) {
             return "image/png";
         }
-        if (startsWith(content, "GIF87a".getBytes(StandardCharsets.US_ASCII))
-                || startsWith(content, "GIF89a".getBytes(StandardCharsets.US_ASCII))) {
+        if (startsWith(header, "GIF87a".getBytes(StandardCharsets.US_ASCII))
+                || startsWith(header, "GIF89a".getBytes(StandardCharsets.US_ASCII))) {
             return "image/gif";
         }
-        if (content.length >= 12
-                && startsWith(content, "RIFF".getBytes(StandardCharsets.US_ASCII))
-                && matchesAt(content, 8, "WEBP".getBytes(StandardCharsets.US_ASCII))) {
+        if (header.length >= 12
+                && startsWith(header, "RIFF".getBytes(StandardCharsets.US_ASCII))
+                && matchesAt(header, 8, "WEBP".getBytes(StandardCharsets.US_ASCII))) {
             return "image/webp";
         }
         return null;
