@@ -45,12 +45,9 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.execution.DefaultToolExecutionExceptionProcessor;
 import reactor.core.publisher.Flux;
 
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Collectors;
 
 /**
  * CHAT 请求执行器。
@@ -106,21 +103,22 @@ public class ChatRunner {
                 chatData.getModelId(), sessionContext.getUser());
 
         String userContent = chatData.getContent();
-        List<MediaAttachmentRef> attachmentRefs = chatData.getAttachments() == null
-                ? List.of() : chatData.getAttachments();
+        List<MediaAttachmentRef> attachmentRefs = Optional.ofNullable(chatData.getAttachments())
+                .orElseGet(List::of)
+                .stream()
+                .filter(Objects::nonNull)
+                .toList();
+
         if (!SfcStringUtils.hasText(userContent) && attachmentRefs.isEmpty()) {
             throw new SfcJsonException(400, "聊天内容与附件不能同时为空");
         }
 
         String conversationId = sessionContext.getConversationId();
         // 1.1 在产生标题、时间戳等副作用前校验媒体能力，并确认会话既有上下文可由当前模型继续处理。
-        Set<MediaModality> requestedModalities = new LinkedHashSet<>();
-        for (MediaAttachmentRef ref : attachmentRefs) {
-            if (ref == null) {
-                throw new SfcJsonException(400, "附件引用不能为空");
-            }
-            requestedModalities.add(mediaInputPolicyRegistry.require(ref.getModality()).modality());
-        }
+        Set<MediaModality> requestedModalities = attachmentRefs
+                .stream()
+                .map(ref -> mediaInputPolicyRegistry.require(ref.getModality()).modality())
+                .collect(Collectors.toSet());
         mediaCapabilitySupport.validateExplicitMedia(ctx.model(), ctx.adapter(), requestedModalities);
         mediaCapabilitySupport.validateActiveContext(ctx.model(), ctx.adapter(),
                 mediaConversationSupport.getActiveModalities(conversationId));
