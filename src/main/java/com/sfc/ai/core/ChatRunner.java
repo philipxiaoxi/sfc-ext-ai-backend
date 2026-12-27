@@ -64,6 +64,21 @@ public class ChatRunner {
     private static final String SYSTEM_PROMPT_PREFIX =
             "你的咸鱼云网盘 AI 助手，可以帮助用户整理网盘、查找文件。当前用户用户名为: ";
 
+    /**
+     * 网盘文件引用令牌的提示词，约束模型识别用户引用并复用同一令牌引用网盘文件。
+     */
+    private static final String FILE_REFERENCE_PROMPT = """
+
+            ## 网盘文件引用
+            用户消息中可能出现形如 <sfcfile://public/完整路径> 或 <sfcfile://private/完整路径> 的文件引用令牌：
+            - public 表示公共网盘，private 表示当前用户的私人网盘；
+            - 令牌中的路径是从对应网盘根目录开始的完整文件路径，以 / 开头并包含文件名。
+            引用令牌表示用户希望关注或引用的网盘文件。请直接使用网盘工具查看、读取或处理对应文件，不要让用户重新上传。
+            当你的回复需要提及网盘中的具体文件时，请使用同样的令牌格式高亮引用该文件，例如 <sfcfile://private/文档/报告.pdf>。
+            令牌中的路径必须来自用户消息中的引用令牌或网盘工具返回的真实目录与文件名（完整路径 = 所在目录路径 + "/" + 文件名），不得编造不存在的文件路径；提及用户已经引用的文件时优先原样复用其令牌。只引用文件，不要为目录生成该令牌。
+            若路径中包含字符 <、>、%，请分别写作 %3C、%3E、%25。
+            """;
+
     private final LlmResolver llmResolver;
     private final ChatClientService chatClientService;
     private final ToolProvider toolProvider;
@@ -212,7 +227,9 @@ public class ChatRunner {
         UserMessage userMessage = MediaMessageSupport.buildUserMessage(userContent, attachmentVos);
         Prompt prompt = Prompt.builder()
                 .messages(SystemMessage.builder()
-                                .text(SYSTEM_PROMPT_PREFIX + SfcCurrentUserSupport.displayName(sessionContext.getUser()))
+                                .text(SYSTEM_PROMPT_PREFIX
+                                        + SfcCurrentUserSupport.displayName(sessionContext.getUser())
+                                        + FILE_REFERENCE_PROMPT)
                                 .build(),
                         userMessage)
                 .build();
