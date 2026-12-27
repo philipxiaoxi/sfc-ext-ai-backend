@@ -17,6 +17,7 @@ import com.sfc.ai.service.AiAttachmentService;
 import com.sfc.ai.service.AiAttachmentStorageRegistrar;
 import com.sfc.ai.tool.NetDiskToolUtils;
 import com.sfc.cloud.data.validation.SfcUIDValidator;
+import com.sfc.cloud.exception.SfcRemoteApiException;
 import com.sfc.cloud.model.SfcFileInfo;
 import com.sfc.cloud.remote.client.SfcCoreAttachStorageClient;
 import com.sfc.cloud.remote.client.SfcCoreFileClient;
@@ -27,10 +28,10 @@ import com.sfc.common.model.UserPrincipal;
 import com.sfc.common.model.json.SfcJsonResult;
 import com.sfc.common.utils.SfcStringUtils;
 import com.sfc.ai.identity.SfcCurrentUserSupport;
-import feign.Response;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.core.io.Resource;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -83,29 +84,26 @@ public class AiAttachmentServiceImpl implements AiAttachmentService {
         }
         MediaModality modality = MediaModality.IMAGE;
         MediaInputPolicy policy = policyRegistry.require(modality);
-        if (file.getSize() > policy.maxSingleBytes()) {
+        long size = file.getSize();
+        if (size > policy.maxSingleBytes()) {
             throw new SfcJsonException(413, "单个" + modality.getDisplayName() + "超过大小上限 "
                     + policy.maxSingleBytes() + " 字节");
         }
-        byte[] bytes;
+        if (size == 0) {
+            throw new SfcJsonException(400, "上传附件不能为空文件");
+        }
+        Resource resource = file.getResource();
+        String mimeType;
         try {
-            bytes = file.getBytes();
+            mimeType = policy.detectMimeType(resource);
         } catch (IOException e) {
             throw new SfcJsonException(500, "读取上传附件失败: " + e.getMessage());
         }
-        if (bytes.length == 0) {
-            throw new SfcJsonException(400, "上传附件不能为空文件");
-        }
-        String mimeType = policy.detectMimeType(bytes);
         if (mimeType == null) {
             throw new SfcJsonException(400, "仅支持 JPEG、PNG、WebP、GIF 图片");
         }
-        if (bytes.length > policy.maxSingleBytes()) {
-            throw new SfcJsonException(413, "单个" + modality.getDisplayName() + "超过大小上限 "
-                    + policy.maxSingleBytes() + " 字节");
-        }
         String originalName = sanitizeFileName(file.getOriginalFilename(), mimeType);
-        AiAttachment attachment = storeAttachment(bytes, originalName, mimeType, modality, uid,
+        AiAttachment attachment = storeAttachment(resource, originalName, mimeType, modality, uid,
                 null, MediaAttachmentSource.UPLOAD);
         return MediaAttachmentVo.from(attachment);
     }
@@ -197,20 +195,16 @@ public class AiAttachmentServiceImpl implements AiAttachmentService {
         String domain = SfcStringUtils.hasText(attachment.getStorageDomain())
                 ? attachment.getStorageDomain() : properties.getStorageDomain();
         storageRegistrar.ensureRegistered(domain);
-        try (Response response = attachStorageClient.download(domain, attachment.getStoragePath())) {
-            if (response.status() == 404) {
+        try (InputStream input = attachStorageClient.download(domain, attachment.getStoragePath()).getInputStream()) {
+            return input.readAllBytes();
+        } catch (IOException e) {
+            SfcRemoteApiException remote = NetDiskToolUtils.findRemoteApiException(e);
+            if (remote != null && remote.isNotFound()) {
                 throw new SfcJsonException(404, "附件文件不存在或已被清理");
             }
-            if (response.status() != 200) {
-                throw new SfcJsonException(502, "读取附件失败[" + response.status() + "]");
+            if (remote != null) {
+                throw new SfcJsonException(502, "读取附件失败[" + remote.getHttpStatus() + "]");
             }
-            if (response.body() == null) {
-                return new byte[0];
-            }
-            try (InputStream input = response.body().asInputStream()) {
-                return input.readAllBytes();
-            }
-        } catch (IOException e) {
             throw new SfcJsonException(502, "读取附件失败: " + e.getMessage());
         }
     }
@@ -276,7 +270,12 @@ public class AiAttachmentServiceImpl implements AiAttachmentService {
             throw new SfcJsonException(413, "单个" + modality.getDisplayName() + "超过大小上限 "
                     + policy.maxSingleBytes() + " 字节");
         }
-        String mimeType = policy.detectMimeType(bytes);
+        String mimeType;
+        try {
+            mimeType = policy.detectMimeType(new ByteArrayResource(bytes));
+        } catch (IOException e) {
+            throw new SfcJsonException(502, "读取网盘文件失败: " + fullPath + " " + e.getMessage());
+        }
         if (mimeType == null) {
             throw new SfcJsonException(400, "该网盘文件不是受支持的图片格式（仅支持 JPEG、PNG、WebP、GIF）");
         }
@@ -286,35 +285,48 @@ public class AiAttachmentServiceImpl implements AiAttachmentService {
         }
         budget.reserve(modality, bytes.length);
         String originalName = sanitizeFileName(name, mimeType);
-        return storeAttachment(bytes, originalName, mimeType, modality, currentUid,
+        return storeAttachment(new ByteArrayResource(bytes), originalName, mimeType, modality, currentUid,
                 conversationId, MediaAttachmentSource.NETDISK);
     }
 
     /**
-     * 将原始附件字节保存到 core AttachStorage 并写入附件元数据。
+     * 将附件资源流式保存到 core AttachStorage 并写入附件元数据。
+     *
+     * <p>资源内容直接作为 multipart 文件部件发送，不在本服务内汇总为完整字节数组。</p>
+     *
+     * @param file         附件文件资源，须在上传调用期间可读
+     * @param originalName 经清理后的附件原始文件名
+     * @param mimeType     根据内容识别出的 MIME 类型
+     * @param modality     附件模态
+     * @param uid          附件所属用户 ID
+     * @param conversationId 附件所属会话 ID；未绑定会话时为 null
+     * @param sourceType   附件来源类型
+     * @return 已保存的附件元数据
      */
-    private AiAttachment storeAttachment(byte[] bytes, String originalName, String mimeType,
+    private AiAttachment storeAttachment(Resource file, String originalName, String mimeType,
                                          MediaModality modality, Long uid, String conversationId,
                                          MediaAttachmentSource sourceType) {
         String key = UUID.randomUUID().toString();
         String storagePath = "objects/" + key;
         String domain = properties.getStorageDomain();
         storageRegistrar.ensureRegistered(domain);
-        SfcJsonResult<Long> uploadResult = attachStorageClient.upload(domain, storagePath,
-                new ByteArrayResource(bytes), originalName);
-        uploadResult.getDataOrThrow();
-        AiAttachment attachment = new AiAttachment();
-        attachment.setAttachmentKey(key);
-        attachment.setUid(uid);
-        attachment.setConversationId(conversationId);
-        attachment.setModality(modality.getValue());
-        attachment.setMimeType(mimeType);
-        attachment.setOriginalName(originalName);
-        attachment.setSizeBytes((long) bytes.length);
-        attachment.setStorageDomain(domain);
-        attachment.setStoragePath(storagePath);
-        attachment.setSourceType(sourceType);
         try {
+            SfcJsonResult<Long> uploadResult = attachStorageClient.upload(domain, storagePath, file, originalName);
+            Long storedBytes = uploadResult.getDataOrThrow();
+            if (storedBytes == null) {
+                throw new SfcJsonException(502, "core 附属存储上传接口未返回保存字节数");
+            }
+            AiAttachment attachment = new AiAttachment();
+            attachment.setAttachmentKey(key);
+            attachment.setUid(uid);
+            attachment.setConversationId(conversationId);
+            attachment.setModality(modality.getValue());
+            attachment.setMimeType(mimeType);
+            attachment.setOriginalName(originalName);
+            attachment.setSizeBytes(storedBytes);
+            attachment.setStorageDomain(domain);
+            attachment.setStoragePath(storagePath);
+            attachment.setSourceType(sourceType);
             return attachmentRepo.save(attachment);
         } catch (RuntimeException e) {
             try {
@@ -330,31 +342,28 @@ public class AiAttachmentServiceImpl implements AiAttachmentService {
      * 以有界方式下载网盘文件。
      */
     private byte[] downloadNetdiskBytes(long uid, String fullPath, long maxBytes) {
-        try (Response response = fileClient.download(uid, fullPath)) {
-            if (response.status() == 404) {
+        try (InputStream input = fileClient.download(uid, fullPath).getInputStream()) {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            long total = 0;
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                total += read;
+                if (total > maxBytes) {
+                    throw new SfcJsonException(413, "图片大小超过上限 " + maxBytes + " 字节");
+                }
+                output.write(buffer, 0, read);
+            }
+            return output.toByteArray();
+        } catch (IOException e) {
+            SfcRemoteApiException remote = NetDiskToolUtils.findRemoteApiException(e);
+            if (remote != null && remote.isNotFound()) {
                 throw new SfcJsonException(404, "网盘文件不存在: " + fullPath);
             }
-            if (response.status() != 200) {
-                throw new SfcJsonException(502, "读取网盘文件失败[" + response.status() + "]: " + fullPath);
+            if (remote != null) {
+                throw new SfcJsonException(502,
+                        "读取网盘文件失败[" + remote.getHttpStatus() + "]: " + fullPath);
             }
-            if (response.body() == null) {
-                return new byte[0];
-            }
-            try (InputStream input = response.body().asInputStream()) {
-                ByteArrayOutputStream output = new ByteArrayOutputStream();
-                byte[] buffer = new byte[8192];
-                long total = 0;
-                int read;
-                while ((read = input.read(buffer)) != -1) {
-                    total += read;
-                    if (total > maxBytes) {
-                        throw new SfcJsonException(413, "图片大小超过上限 " + maxBytes + " 字节");
-                    }
-                    output.write(buffer, 0, read);
-                }
-                return output.toByteArray();
-            }
-        } catch (IOException e) {
             throw new SfcJsonException(502, "读取网盘文件失败: " + fullPath + " " + e.getMessage());
         }
     }

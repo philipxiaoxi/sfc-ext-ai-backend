@@ -191,6 +191,27 @@ public final class NetDiskToolUtils {
     }
 
     /**
+     * 从异常 cause 链中查找 sfc-core 远程业务异常。
+     *
+     * @param throwable 异常
+     * @return 查找到的远程业务异常；cause 链中没有时返回 null
+     */
+    public static SfcRemoteApiException findRemoteApiException(Throwable throwable) {
+        Throwable current = throwable;
+        while (current != null) {
+            if (current instanceof SfcRemoteApiException remoteApiException) {
+                return remoteApiException;
+            }
+            Throwable cause = current.getCause();
+            if (cause == current) {
+                break;
+            }
+            current = cause;
+        }
+        return null;
+    }
+
+    /**
      * 将远程异常转换为非空消息文本。
      *
      * @param exception 远程调用异常

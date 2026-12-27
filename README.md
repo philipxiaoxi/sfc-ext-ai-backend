@@ -232,7 +232,7 @@ java -jar target/sfc-ai-service-1.0.0.jar
 - 存盘工具只做**正向编码存盘**，不解码还原；目标 `targetDisk`/`targetPath`/`targetName` 必填，父目录不存在自动创建。`overwrite` 默认 `false`，已存在同名文件/目录返回 409；来源与目标指向同一文件时即使 `overwrite=true` 也拒绝。
 - 存盘不受 8 KiB 直返限制：源字节复用 `SFC_AI_HTTP_UPLOAD_MAX_BYTES`，先流式编码到临时文件再上传 core，成功或失败都在 `finally` 清理临时文件；返回 `saved`、目标位置、`format`、`mimeType`、`sourceBytes`、`outputBytes`、`overwritten`。
 - 存盘工具在编码阶段与上传前校验 `SFC_AI_HTTP_UPLOAD_TIMEOUT` 预算；底层 core 上传/下载仍受 `sfc-remote-client`/底层 HTTP 客户端自身超时约束。
-- 上述“流式”指 `sfc-ai-service` 侧不会拼出完整 Base64 字符串或完整存盘正文；`SfcCoreFileClient.download` 当前仍可能在 core/Feign 下载链路整体缓冲源文件，这是既有底层限制，本次未修改 `sfc-remote-client`/`sfc-core`。
+- 上述“流式”指 `sfc-ai-service` 侧不会拼出完整 Base64 字符串或完整存盘正文；`SfcCoreFileClient.download` 返回的延迟资源通过 RestClient 流式读取网盘源文件，不在客户端整体缓冲。
 
 ### 内建 HTTP 抓取工具
 
@@ -256,7 +256,7 @@ java -jar target/sfc-ai-service-1.0.0.jar
 - 请求头：任意端到端头（含 `Authorization`、`Cookie`），不会自动携带当前用户凭证，也不维护跨调用 Cookie 会话；`Host`、`Content-Length`、`Connection`、`Transfer-Encoding`、`Accept-Encoding` 等协议控制头由系统管理。
 - 安全：仅允许 http/https；默认拒绝私网 / 环回 / 链路本地 / CGNAT 等受限地址，按解析地址绑定 DNS 防重绑定；无请求体时最多跟随 5 跳重定向并逐跳重新校验，跨源剥离 `Authorization` / `Cookie`，带请求体不跟随并返回 `Location`。
 - 存盘：先完整下载到本地临时文件，成功后上传 core，失败或超限清理临时文件；`http_fetch_to_netdisk` 与 `http_fetch_text` 均不标 `@SensitiveTool`，不触发确认弹窗。
-- 已知底层限制：与 Base64 存盘工具相同，`SfcCoreFileClient.download` 的既有说明指出网盘源文件下载仍可能整体进入内存；本次只保证 AI 服务侧不额外构造完整 Base64 字符串，未跨模块改 `sfc-remote-client`/`sfc-core`。
+- 与 Base64 存盘工具相同，`SfcCoreFileClient.download` 返回的延迟资源通过 RestClient 流式读取，不在客户端整体缓冲源文件；AI 服务侧只保证不额外构造完整 Base64 字符串。
 
 ### 旧数据说明
 

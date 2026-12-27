@@ -1,12 +1,12 @@
 package com.sfc.ai.tool;
 
 import com.sfc.ai.annotation.SensitiveTool;
+import com.sfc.cloud.exception.SfcRemoteApiException;
 import com.sfc.common.exception.SfcJsonException;
 import com.sfc.cloud.remote.client.SfcCoreFileClient;
 import com.sfc.cloud.model.SfcFileInfo;
 import com.sfc.common.model.SfcPageInfo;
 import com.sfc.common.utils.SfcStringUtils;
-import feign.Response;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
@@ -751,15 +751,20 @@ public class NetDiskTools {
      * @param uid      资源所属用户ID
      * @param fullPath 含文件名本身的完整路径
      * @return 文件字节内容；文件不存在（core 返回 404）时返回 null
-     * @throws SfcJsonException 下载失败（非 200/404 状态）或内容超过 {@value #MAX_TEXT_FILE_SIZE} 字节时抛出
+     * @throws SfcJsonException 下载失败或内容超过 {@value #MAX_TEXT_FILE_SIZE} 字节时抛出
      */
     private byte[] downloadFile(long uid, String fullPath) {
-        try (Response response = fileClient.download(uid, fullPath)) {
-            if (isFileMissing(response, fullPath)) {
+        try (InputStream is = fileClient.download(uid, fullPath).getInputStream()) {
+            return readBytes(is, fullPath);
+        } catch (IOException e) {
+            SfcRemoteApiException remote = NetDiskToolUtils.findRemoteApiException(e);
+            if (remote != null && remote.isNotFound()) {
                 return null;
             }
-            return readBytes(response, fullPath, MAX_TEXT_FILE_SIZE);
-        } catch (IOException e) {
+            if (remote != null) {
+                throw new SfcJsonException(remote.getHttpStatus(),
+                        "读取网盘文件失败[" + remote.getHttpStatus() + "]: " + fullPath);
+            }
             throw new SfcJsonException(500, "读取网盘文件失败: " + fullPath + " " + e.getMessage());
         }
     }
@@ -773,60 +778,38 @@ public class NetDiskTools {
      * @throws SfcJsonException 下载失败时抛出
      */
     private ByteArrayResource headResource(long uid, String fullPath) {
-        try (Response response = fileClient.download(uid, fullPath)) {
-            if (isFileMissing(response, fullPath)) {
+        try (InputStream is = fileClient.download(uid, fullPath).getInputStream()) {
+            return new ByteArrayResource(is.readNBytes(TEXT_CHECK_BYTES));
+        } catch (IOException e) {
+            SfcRemoteApiException remote = NetDiskToolUtils.findRemoteApiException(e);
+            if (remote != null && remote.isNotFound()) {
                 return null;
             }
-            if (response.body() == null) {
-                return new ByteArrayResource(new byte[0]);
+            if (remote != null) {
+                throw new SfcJsonException(remote.getHttpStatus(),
+                        "读取网盘文件失败[" + remote.getHttpStatus() + "]: " + fullPath);
             }
-            try (InputStream is = response.body().asInputStream()) {
-                return new ByteArrayResource(is.readNBytes(TEXT_CHECK_BYTES));
-            }
-        } catch (IOException e) {
             throw new SfcJsonException(500, "读取网盘文件失败: " + fullPath + " " + e.getMessage());
         }
     }
 
     /**
-     * 判断下载响应是否表示「文件不存在」：404 视为不存在，其它非 200 状态直接抛业务异常。
+     * 从下载输入流中读取字节内容，读取过程中超出上限立即中断并抛异常。
      *
-     * @param response 下载响应
-     * @param fullPath 含文件名本身的完整路径，用于错误提示
-     * @return 文件不存在时返回 true
-     * @throws SfcJsonException 状态既不是 200 也不是 404 时抛出
-     */
-    private boolean isFileMissing(Response response, String fullPath) {
-        if (response.status() == 404) {
-            return true;
-        }
-        if (response.status() != 200) {
-            throw new SfcJsonException(response.status(), "读取网盘文件失败[" + response.status() + "]: " + fullPath);
-        }
-        return false;
-    }
-
-    /**
-     * 从下载响应中读取字节内容，读取过程中超出上限立即中断并抛异常。
-     *
-     * @param response    下载响应（调用方负责关闭）
+     * @param is          下载输入流（由调用方关闭）
      * @param fullPath    含文件名本身的完整路径，用于错误提示
-     * @param maxSize     允许读取的最大字节数
      * @return 文件内容
-     * @throws IOException      读取响应体失败时抛出
+     * @throws IOException      读取下载流失败时抛出
      * @throws SfcJsonException 内容超过上限时抛出
      */
-    private byte[] readBytes(Response response, String fullPath, int maxSize) throws IOException {
-        if (response.body() == null) {
-            return new byte[0];
-        }
-        try (InputStream is = response.body().asInputStream();
-             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+    private byte[] readBytes(InputStream is, String fullPath) throws IOException {
+        try (ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[READ_BUFFER_SIZE];
             int len;
             while ((len = is.read(buffer)) != -1) {
-                if (bos.size() + len > maxSize) {
-                    throw new SfcJsonException(400, "文件过大，远程读取上限为 " + maxSize + " 字节: " + fullPath);
+                if (bos.size() + len > MAX_TEXT_FILE_SIZE) {
+                    throw new SfcJsonException(400, "文件过大，远程读取上限为 " + MAX_TEXT_FILE_SIZE
+                            + " 字节: " + fullPath);
                 }
                 bos.write(buffer, 0, len);
             }

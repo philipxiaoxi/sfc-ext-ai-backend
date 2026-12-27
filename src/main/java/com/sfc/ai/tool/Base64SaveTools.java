@@ -6,7 +6,6 @@ import com.sfc.cloud.model.SfcFileInfo;
 import com.sfc.cloud.remote.client.SfcCoreFileClient;
 import com.sfc.common.exception.SfcJsonException;
 import com.sfc.common.utils.SfcStringUtils;
-import feign.Response;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.core.io.FileSystemResource;
@@ -198,33 +197,23 @@ public class Base64SaveTools {
         try {
             tempFile = Base64Support.createTempFile(httpProperties.getTempDir(), TEMP_FILE_PREFIX, TEMP_FILE_SUFFIX);
             long sourceBytes;
-            try (Response response = fileClient.download(sourceUid, sourceFullPath)) {
-                if (response.status() == 404) {
-                    throw new SfcJsonException(404, "网盘源文件不存在: " + normalizedSourceDisk + ":" + sourceFullPath);
-                }
-                if (response.status() != 200) {
-                    throw new SfcJsonException(502, "读取网盘源文件失败[HTTP " + response.status() + "]: "
-                            + normalizedSourceDisk + ":" + sourceFullPath);
-                }
-                Response.Body body = response.body();
-                try (InputStream input = body == null ? InputStream.nullInputStream() : body.asInputStream();
-                     OutputStream fileOut = new BufferedOutputStream(Files.newOutputStream(tempFile))) {
-                    writePrefix(fileOut, options);
-                    long[] total = {0L};
-                    Base64Support.writeBase64Stream(input, fileOut, length -> {
-                        checkDeadline(deadlineNanos);
-                        total[0] += length;
-                        if (total[0] > maxBytes) {
-                            throw new SfcJsonException(413, "网盘源文件超过存盘上限 " + maxBytes + " 字节: "
-                                    + normalizedSourceDisk + ":" + sourceFullPath);
-                        }
-                    });
-                    sourceBytes = total[0];
-                }
-                if (expectedSize >= 0 && sourceBytes != expectedSize) {
-                    throw new SfcJsonException(502, "网盘源文件大小与元数据不一致: "
-                            + normalizedSourceDisk + ":" + sourceFullPath);
-                }
+            try (InputStream input = fileClient.download(sourceUid, sourceFullPath).getInputStream();
+                 OutputStream fileOut = new BufferedOutputStream(Files.newOutputStream(tempFile))) {
+                writePrefix(fileOut, options);
+                long[] total = {0L};
+                Base64Support.writeBase64Stream(input, fileOut, length -> {
+                    checkDeadline(deadlineNanos);
+                    total[0] += length;
+                    if (total[0] > maxBytes) {
+                        throw new SfcJsonException(413, "网盘源文件超过存盘上限 " + maxBytes + " 字节: "
+                                + normalizedSourceDisk + ":" + sourceFullPath);
+                    }
+                });
+                sourceBytes = total[0];
+            }
+            if (expectedSize >= 0 && sourceBytes != expectedSize) {
+                throw new SfcJsonException(502, "网盘源文件大小与元数据不一致: "
+                        + normalizedSourceDisk + ":" + sourceFullPath);
             }
             long outputBytes = Files.size(tempFile);
             checkDeadline(deadlineNanos);
@@ -232,6 +221,15 @@ public class Base64SaveTools {
             return saveResult(normalizedTargetDisk, targetPath, targetName, options,
                     sourceBytes, outputBytes, overwritten);
         } catch (IOException e) {
+            SfcRemoteApiException remote = NetDiskToolUtils.findRemoteApiException(e);
+            if (remote != null && remote.isNotFound()) {
+                throw new SfcJsonException(404,
+                        "网盘源文件不存在: " + normalizedSourceDisk + ":" + sourceFullPath);
+            }
+            if (remote != null) {
+                throw new SfcJsonException(502, "读取网盘源文件失败[HTTP " + remote.getHttpStatus() + "]: "
+                        + normalizedSourceDisk + ":" + sourceFullPath);
+            }
             throw new SfcJsonException(502, "读取或写入 Base64 流失败: " + Base64Support.messageOf(e));
         } finally {
             Base64Support.deleteQuietly(tempFile);
