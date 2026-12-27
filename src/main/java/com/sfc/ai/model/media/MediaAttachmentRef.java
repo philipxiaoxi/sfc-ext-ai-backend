@@ -1,5 +1,8 @@
 package com.sfc.ai.model.media;
 
+import com.sfc.ai.constant.MediaAttachmentSource;
+import com.sfc.ai.constant.MediaModality;
+import com.sfc.ai.constant.NetdiskType;
 import lombok.Data;
 
 /**
@@ -10,21 +13,33 @@ import lombok.Data;
 @Data
 public class MediaAttachmentRef {
 
-    /** 媒体模态标识，当前仅支持 image。 */
+    /**
+     * 媒体模态标识，取值见 {@link MediaModality#getValue()}，当前仅支持
+     * {@link MediaModality#IMAGE}（{@code image}）。
+     */
     private String modality;
 
-    /** 来源：netdisk 表示网盘引用，attachment 表示已上传的附件 ID。 */
+    /**
+     * 附件来源，取值见 {@link MediaAttachmentSource#getValue()}：
+     * {@link MediaAttachmentSource#NETDISK} 表示网盘引用，
+     * {@link MediaAttachmentSource#UPLOAD} 表示已上传的附件 ID。
+     */
     private String source;
 
-    /** 已上传附件 ID（source=attachment 时必填）。 */
+    /** 已上传附件 ID（{@link MediaAttachmentSource#UPLOAD} 时必填）。 */
     private String attachmentId;
 
-    /** 网盘类型 public/private（source=netdisk 时必填）。 */
+    /**
+     * 网盘类型，取值见 {@link NetdiskType#getValue()}：
+     * {@link NetdiskType#PUBLIC} 表示公共网盘，
+     * {@link NetdiskType#PRIVATE} 表示当前用户的私人网盘
+     * （{@link MediaAttachmentSource#NETDISK} 时必填）。
+     */
     private String disk;
 
-    /** 网盘文件所在目录（source=netdisk 时必填）。 */
+    /** 网盘文件所在目录（{@link MediaAttachmentSource#NETDISK} 时必填）。 */
     private String path;
 
-    /** 网盘文件名（source=netdisk 时必填）。 */
+    /** 网盘文件名（{@link MediaAttachmentSource#NETDISK} 时必填）。 */
     private String name;
 }

@@ -1,5 +1,6 @@
 package com.sfc.ai.core.adapter;
 
+import com.sfc.ai.constant.MediaModality;
 import com.sfc.ai.model.po.LlmModel;
 import com.sfc.ai.model.po.LlmProvider;
 import org.jspecify.annotations.Nullable;
@@ -106,7 +107,7 @@ public interface LlmChatAdapter {
      * <p>模型配置的 {@code inputModalities} 只表示模型能力声明，后端还需通过本方法确认
      * 适配器能正确序列化对应媒体。默认不支持，具体适配器按实际实现覆盖。</p>
      *
-     * @param modality 媒体模态标识，如 {@code image}
+     * @param modality 媒体模态标识，取值见 {@link MediaModality#getValue()}
      * @return 适配器支持该模态时返回 true
      */
     default boolean supportsInputModality(String modality) {

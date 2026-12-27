@@ -1,5 +1,6 @@
 package com.sfc.ai.model.media;
 
+import com.sfc.ai.constant.MediaModality;
 import com.sfc.ai.model.po.AiAttachment;
 import lombok.Data;
 
@@ -12,7 +13,7 @@ public class MediaAttachmentVo {
     /** 附件 ID，用于在所属会话内读取附件内容。 */
     private String attachmentId;
 
-    /** 媒体模态标识。 */
+    /** 媒体模态标识，取值见 {@link MediaModality#getValue()}。 */
     private String modality;
 
     /** 服务端根据文件内容识别出的 MIME 类型。 */

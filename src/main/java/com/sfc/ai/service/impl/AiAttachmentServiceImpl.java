@@ -2,6 +2,7 @@ package com.sfc.ai.service.impl;
 
 import com.sfc.ai.constant.MediaAttachmentSource;
 import com.sfc.ai.constant.MediaModality;
+import com.sfc.ai.constant.NetdiskType;
 import com.sfc.ai.config.AiAttachmentProperties;
 import com.sfc.ai.core.media.MediaInputPolicy;
 import com.sfc.ai.core.media.MediaInputPolicyRegistry;
@@ -20,6 +21,7 @@ import com.sfc.cloud.model.SfcFileInfo;
 import com.sfc.cloud.remote.client.SfcCoreAttachStorageClient;
 import com.sfc.cloud.remote.client.SfcCoreFileClient;
 import com.sfc.common.constant.SfcCommonError;
+import com.sfc.common.constant.SfcUserConstants;
 import com.sfc.common.exception.SfcJsonException;
 import com.sfc.common.model.UserPrincipal;
 import com.sfc.common.model.json.SfcJsonResult;
@@ -252,13 +254,13 @@ public class AiAttachmentServiceImpl implements AiAttachmentService {
                                                MediaInputPolicy policy, MediaModality modality,
                                                String disk, String path, String name) {
         Long currentUid = requireLoginUid(user);
-        String normalizedDisk = disk == null ? "" : disk.trim();
-        long targetUid = switch (normalizedDisk) {
-            case "public" -> 0L;
-            case "private" -> currentUid;
-            default -> throw new SfcJsonException(400, "disk 参数必须为 'public' 或 'private'");
+        NetdiskType diskType = NetdiskType.findByValue(disk == null ? null : disk.trim())
+                .orElseThrow(() -> new SfcJsonException(400, "disk 参数必须为 'public' 或 'private'"));
+        long targetUid = switch (diskType) {
+            case PUBLIC -> SfcUserConstants.PUBLIC_USER_ID;
+            case PRIVATE -> currentUid;
         };
-        SfcFileInfo info = NetDiskToolUtils.requireFile(fileClient, targetUid, normalizedDisk, path, name);
+        SfcFileInfo info = NetDiskToolUtils.requireFile(fileClient, targetUid, diskType.getValue(), path, name);
         long declaredSize = info.getSize() == null ? 0L : info.getSize();
         budget.assertCanReserve(modality, declaredSize);
         if (declaredSize > policy.maxSingleBytes()) {

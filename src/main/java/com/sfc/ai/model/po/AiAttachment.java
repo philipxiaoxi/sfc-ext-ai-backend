@@ -1,6 +1,7 @@
 package com.sfc.ai.model.po;
 
 import com.sfc.ai.constant.MediaAttachmentSource;
+import com.sfc.ai.constant.MediaModality;
 import com.sfc.cloud.data.model.SfcAuditModel;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -34,7 +35,7 @@ public class AiAttachment extends SfcAuditModel {
     /** 附件所属的 AI 会话 ID；本地上传在首次发送前为空。 */
     private String conversationId;
 
-    /** 媒体模态标识，当前仅 image。 */
+    /** 媒体模态标识，取值见 {@link MediaModality#getValue()}，当前仅 {@link MediaModality#IMAGE}。 */
     private String modality;
 
     /** 根据文件内容识别出的 MIME 类型。 */

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.openai.core.JsonNumber;
 import com.openai.core.JsonValue;
 import com.openai.models.completions.CompletionUsage;
+import com.sfc.ai.constant.MediaModality;
 import com.sfc.ai.model.po.LlmModel;
 import com.sfc.ai.model.po.LlmProvider;
 import com.sfc.common.utils.SfcMapperHolder;
@@ -74,7 +75,7 @@ public class OpenAiChatAdapter implements LlmChatAdapter {
      */
     @Override
     public boolean supportsInputModality(String modality) {
-        return "image".equalsIgnoreCase(modality);
+        return MediaModality.IMAGE.getValue().equalsIgnoreCase(modality) || MediaModality.TEXT.getValue().equalsIgnoreCase(modality);
     }
 
     @Nullable

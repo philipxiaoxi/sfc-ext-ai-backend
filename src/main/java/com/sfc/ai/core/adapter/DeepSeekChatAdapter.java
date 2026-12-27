@@ -1,23 +1,6 @@
 package com.sfc.ai.core.adapter;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.openai.core.JsonNumber;
-import com.openai.core.JsonValue;
-import com.openai.models.completions.CompletionUsage;
-import com.sfc.ai.model.po.LlmModel;
-import com.sfc.ai.model.po.LlmProvider;
-import com.sfc.common.utils.SfcMapperHolder;
-import com.sfc.common.utils.SfcStringUtils;
-import org.jspecify.annotations.Nullable;
-import org.springframework.ai.chat.metadata.Usage;
-import org.springframework.ai.chat.model.ChatModel;
-import org.springframework.ai.openai.OpenAiChatModel;
-import org.springframework.ai.openai.OpenAiChatOptions;
-
-import java.util.Collections;
-import java.util.Map;
-import java.util.Optional;
+import com.sfc.ai.constant.MediaModality;
 
 /**
  * DeepSeek 适配器。
@@ -44,7 +27,7 @@ public class DeepSeekChatAdapter extends OpenAiChatAdapter implements LlmChatAda
     }
     @Override
     public boolean supportsInputModality(String modality) {
-        return "image".equalsIgnoreCase(modality);
+        return MediaModality.IMAGE.getValue().equalsIgnoreCase(modality);
     }
 
 }

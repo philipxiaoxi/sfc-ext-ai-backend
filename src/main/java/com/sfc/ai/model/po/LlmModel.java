@@ -1,5 +1,6 @@
 package com.sfc.ai.model.po;
 
+import com.sfc.ai.constant.MediaModality;
 import com.sfc.ai.model.convert.StringListJsonConverter;
 import com.sfc.cloud.data.model.SfcAuditModel;
 import jakarta.persistence.*;
@@ -46,7 +47,10 @@ public class LlmModel extends SfcAuditModel {
     private Boolean enableThinking;
 
     /**
-     * 支持的输入模态列表，按 JSON 数组存储
+     * 模型支持的输入模态标识列表，按 JSON 数组存储。
+     *
+     * <p>已知取值见 {@link MediaModality}，例如 {@link MediaModality#IMAGE}；
+     * 未知取值按原字符串保留。</p>
      */
     @Convert(converter = StringListJsonConverter.class)
     @Column(columnDefinition = "text")
