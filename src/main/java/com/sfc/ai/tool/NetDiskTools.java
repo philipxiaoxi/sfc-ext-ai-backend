@@ -1,6 +1,7 @@
 package com.sfc.ai.tool;
 
 import com.sfc.ai.annotation.SensitiveTool;
+import com.sfc.ai.annotation.SfcTool;
 import com.sfc.cloud.exception.SfcRemoteApiException;
 import com.sfc.common.exception.SfcJsonException;
 import com.sfc.cloud.remote.client.SfcCoreFileClient;
@@ -221,7 +222,7 @@ public class NetDiskTools {
      * @return 操作结果消息
      */
     @Tool(name = "delete", description = "删除网盘文件或目录。目录下存在子文件或目录时也能直接删除。对于挂载点则是直接移除挂载点。")
-    @SensitiveTool("删除文件 {disk}:{path}/{name}")
+    @SfcTool(sensitive = @SensitiveTool("删除文件 {disk}:{path}/{name}"))
     public String delete(
             @ToolParam(description = "网盘类型，'public' 表示公共网盘，'private' 表示私人网盘") String disk,
             @ToolParam(description = "文件或目录所在的父目录路径") String path,
@@ -253,7 +254,7 @@ public class NetDiskTools {
      * @return 操作结果消息
      */
     @Tool(name = "move", description = "移动网盘文件或目录，支持公共网盘与私人网盘之间的双向移动")
-    @SensitiveTool("移动文件 {sourceDisk}:{sourcePath}/{name} -> {targetDisk}:{targetPath}")
+    @SfcTool(sensitive = @SensitiveTool("移动文件 {sourceDisk}:{sourcePath}/{name} -> {targetDisk}:{targetPath}"))
     public String move(
             @ToolParam(description = "源网盘类型，'public' 或 'private'") String sourceDisk,
             @ToolParam(description = "源文件或目录所在的父目录路径") String sourcePath,
@@ -287,7 +288,7 @@ public class NetDiskTools {
      * @return 操作结果消息
      */
     @Tool(name = "copy", description = "复制网盘文件，支持公共网盘与私人网盘之间的双向复制")
-    @SensitiveTool("复制文件 {sourceDisk}:{sourcePath}/{name} -> {targetDisk}:{targetPath}")
+    @SfcTool(sensitive = @SensitiveTool("复制文件 {sourceDisk}:{sourcePath}/{name} -> {targetDisk}:{targetPath}"))
     public String copy(
             @ToolParam(description = "源网盘类型，'public' 或 'private'") String sourceDisk,
             @ToolParam(description = "源目录路径") String sourcePath,

@@ -7,19 +7,20 @@ import com.sfc.ai.core.channel.MessageChannel;
 import com.sfc.ai.core.tool.ChannelMediatedToolCallback;
 import com.sfc.ai.core.tool.PendingApproval;
 import com.sfc.ai.core.tool.RegisteredTool;
-import com.sfc.ai.core.tool.SensitiveToolRegistry;
+import com.sfc.ai.core.tool.SfcToolMetadata;
+import com.sfc.ai.core.tool.ToolCallExecutionResult;
 import com.sfc.ai.core.tool.ToolExecution;
-import com.sfc.ai.core.media.MediaMessageSupport;
 import com.sfc.ai.identity.SfcCurrentUserSupport;
 import com.sfc.ai.model.chat.payload.PermissionRequestPayload;
 import com.sfc.ai.model.chat.payload.ToolCallEndPayload;
 import com.sfc.ai.model.chat.payload.ToolCallStatus;
 import com.sfc.ai.model.media.MediaAttachmentVo;
+import com.sfc.ai.model.media.MediaToolResult;
 import com.sfc.ai.model.po.SensitiveToolCallRecord;
 import com.sfc.ai.service.SensitiveToolCallRecordService;
-import com.sfc.ai.tool.NetdiskImageTools;
 import com.sfc.common.model.UserPrincipal;
 import com.sfc.common.utils.SfcMapperHolder;
+import com.sfc.common.utils.SfcStringUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
@@ -154,32 +155,31 @@ public class ToolExecutionManager {
      * @param user                   当前用户，用于绑定到工具执行线程的身份上下文
      *                               （{@link SfcCurrentUserSupport#bind(UserPrincipal)}）；可为 null
      * @param channel                消息通道，用于发送 {@link LlmMessageType#TOOL_CALL_END}
-     * @param sensitiveToolRegistry  敏感工具注册表
      * @param pendingOps             待批准的操作列表
      * @param conversationId         当前 AI 会话 ID，用于调用记录
-     * @return 工具执行结果；若已被 STOP 取消则返回占位中断结果
+     * @return 工具结构化执行结果（含文本与可选媒体附件）；若已被 STOP 取消则返回占位中断结果
      */
-    public String executeToolCall(ToolCallback callback, String toolCallId, String toolName,
-                                   String toolInput, ToolContext toolContext,
-                                   UserPrincipal user, MessageChannel channel,
-                                   SensitiveToolRegistry sensitiveToolRegistry,
-                                   List<PendingApproval> pendingOps,
-                                   String conversationId) {
+    public ToolCallExecutionResult executeToolCall(ToolCallback callback, String toolCallId, String toolName,
+                                                   String toolInput, ToolContext toolContext,
+                                                   UserPrincipal user, MessageChannel channel,
+                                                   List<PendingApproval> pendingOps,
+                                                   String conversationId) {
         // 入口检查：若 STOP 已移除 announcedToolCalls 并发送 CANCELLED，则不再执行
         if (!announcedToolCalls.containsKey(toolCallId)) {
             log.debug("工具调用已被取消，跳过执行 id: {} name: {}", toolCallId, toolName);
-            return "工具调用已被用户中断取消。";
+            return ToolCallExecutionResult.textOnly("工具调用已被用户中断取消。");
         }
 
-        // 敏感工具检查：完全授权模式通过 ToolContext 传递
+        // 从回调自带的统一元数据中读取敏感配置与媒体返回标记
+        SfcToolMetadata metadata = SfcToolMetadata.from(callback);
         boolean fullAuthMode = Boolean.TRUE.equals(toolContext.getContext().get("fullAuthMode"));
-        boolean isSensitive = sensitiveToolRegistry.isSensitive(toolName);
+        boolean isSensitive = metadata.isSensitive();
         boolean approvedByUser = false;
         Map<String, Object> arguments = null;
         String purpose = null;
         if (!fullAuthMode && isSensitive) {
             arguments = parseJsonArguments(toolInput);
-            purpose = sensitiveToolRegistry.resolvePurpose(toolName, arguments);
+            purpose = metadata.resolvePurpose(toolName, arguments);
             PendingApproval pending = new PendingApproval(toolCallId, toolName, arguments, purpose, callback, Instant.now(), user);
             pendingOps.add(pending);
 
@@ -197,7 +197,7 @@ public class ToolExecutionManager {
                     notifyEnd(channel, toolCallId, toolName, toolInput, null,
                             ToolCallStatus.CANCELLED, "工具调用已被取消", List.of());
                 }
-                return "工具调用已被用户中断取消。";
+                return ToolCallExecutionResult.textOnly("工具调用已被用户中断取消。");
             }
             if (!decision) {
                 if (announcedToolCalls.remove(toolCallId) != null) {
@@ -206,45 +206,44 @@ public class ToolExecutionManager {
                 }
                 recordSensitiveCall(user, conversationId, toolName, arguments, purpose,
                         SensitiveToolCallStatus.REJECTED, false, null);
-                return "用户拒绝了该操作，请勿执行。";
+                return ToolCallExecutionResult.textOnly("用户拒绝了该操作，请勿执行。");
             }
             approvedByUser = true;
         } else if (isSensitive) {
             arguments = parseJsonArguments(toolInput);
-            purpose = sensitiveToolRegistry.resolvePurpose(toolName, arguments);
+            purpose = metadata.resolvePurpose(toolName, arguments);
         }
 
-        Future<String> future = toolExecutor.submit(() -> {
+        Future<ToolCallExecutionResult> future = toolExecutor.submit(() -> {
+            String rawResult;
             try {
                 if (user != null) {
                     // 工具执行在独立虚拟线程上，请求上下文已丢失：显式把身份绑定到本线程
                     SfcCurrentUserSupport.bind(user);
                 }
-                return callback.call(toolInput, toolContext);
+                rawResult = callback.call(toolInput, toolContext);
             } finally {
                 if (user != null) {
                     SfcCurrentUserSupport.unbind();
                 }
             }
+            return unpackToolResult(callback, metadata, toolName, rawResult);
         });
         runningToolCalls.put(toolCallId, new ToolExecution(future, toolCallId, toolName));
 
         try {
-            String result = future.get();
+            ToolCallExecutionResult executionResult = future.get();
             if (announcedToolCalls.remove(toolCallId) != null) {
                 runningToolCalls.remove(toolCallId);
-                List<MediaAttachmentVo> attachments = NetdiskImageTools.TOOL_NAME.equals(toolName)
-                        ? MediaMessageSupport.extractAttachmentsFromToolResult(result)
-                        : List.of();
-                notifyEnd(channel, toolCallId, toolName, toolInput, result,
-                        ToolCallStatus.SUCCESS, null, attachments);
+                notifyEnd(channel, toolCallId, toolName, toolInput, executionResult.text(),
+                        ToolCallStatus.SUCCESS, null, executionResult.attachments());
                 if (isSensitive) {
                     recordSensitiveCall(user, conversationId, toolName, arguments, purpose,
                             approvedByUser ? SensitiveToolCallStatus.APPROVED_EXECUTED : SensitiveToolCallStatus.AUTO_EXECUTED,
-                            true, result);
+                            true, executionResult.text());
                 }
             }
-            return result;
+            return executionResult;
         } catch (CancellationException e) {
             announcedToolCalls.remove(toolCallId);
             runningToolCalls.remove(toolCallId);
@@ -458,6 +457,40 @@ public class ToolExecutionManager {
             recordService.save(record);
         } catch (Exception e) {
             log.warn("记录敏感工具调用失败 tool: {} status: {}", toolName, status, e);
+        }
+    }
+
+    /**
+     * 将原始工具回调字符串拆包为结构化执行结果。
+     * <p>
+     * 仅对元数据中标记 {@link SfcToolMetadata#isReturnsMediaResult()} 为 {@code true} 的内建媒体工具
+     * 将返回值反序列化为 {@link MediaToolResult}，拆出纯文本说明与媒体附件列表；普通工具、MCP 工具与
+     * 客户端注册工具原样按纯文本返回，杜绝外部响应伪造附件。
+     *
+     * @param callback  实际执行的工具回调
+     * @param metadata  工具统一元数据
+     * @param toolName  工具名称
+     * @param rawResult 工具回调返回的原始字符串
+     * @return 结构化执行结果
+     */
+    private static ToolCallExecutionResult unpackToolResult(ToolCallback callback, SfcToolMetadata metadata,
+                                                            String toolName, String rawResult) {
+        if (!metadata.isReturnsMediaResult()) {
+            return ToolCallExecutionResult.textOnly(rawResult);
+        }
+        if (!SfcStringUtils.hasText(rawResult)) {
+            throw new ToolExecutionException(callback.getToolDefinition(),
+                    new IllegalStateException("媒体工具返回结果为空: " + toolName));
+        }
+        try {
+            MediaToolResult mediaResult = SfcMapperHolder.mapper.readValue(rawResult, MediaToolResult.class);
+            if (mediaResult == null) {
+                return ToolCallExecutionResult.textOnly("");
+            }
+            return ToolCallExecutionResult.of(mediaResult.getMessage(), mediaResult.getAttachments());
+        } catch (Exception e) {
+            throw new ToolExecutionException(callback.getToolDefinition(),
+                    new IllegalStateException("解析媒体工具返回结果失败: " + toolName, e));
         }
     }
 

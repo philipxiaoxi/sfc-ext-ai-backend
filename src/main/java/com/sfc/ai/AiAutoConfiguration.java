@@ -37,7 +37,6 @@ import com.sfc.ai.service.impl.LlmModelServiceImpl;
 import com.sfc.ai.service.AiAttachmentStorageRegistrar;
 import com.sfc.ai.service.impl.LlmProviderServiceImpl;
 import com.sfc.ai.service.impl.SensitiveToolCallRecordServiceImpl;
-import com.sfc.ai.core.tool.SensitiveToolRegistry;
 import com.sfc.ai.core.tool.ToolProvider;
 import com.sfc.ai.tool.CommonTools;
 import com.sfc.ai.tool.Base64SaveTools;
@@ -112,7 +111,6 @@ import org.springframework.context.annotation.Import;
         SessionToolCallCompensator.class,
         AiTurnRecordService.class,
         ToolProvider.class,
-        SensitiveToolRegistry.class,
         SensitiveToolCallRecordServiceImpl.class,
         SensitiveToolCallRecordController.class
 })

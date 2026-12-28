@@ -8,8 +8,6 @@ import com.sfc.ai.core.media.MediaToolContext;
 import com.sfc.ai.core.media.MediaTurnBudget;
 import com.sfc.ai.core.session.AiTurnGroupTracker;
 import com.sfc.ai.model.chat.payload.ToolCallStartPayload;
-import com.sfc.ai.model.media.MediaAttachmentVo;
-import com.sfc.ai.tool.NetdiskImageTools;
 import com.sfc.common.model.UserPrincipal;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.logging.Log;
@@ -84,8 +82,6 @@ public class SfcToolCallingManager implements ToolCallingManager {
 
     private final UserPrincipal user;
 
-    private final SensitiveToolRegistry sensitiveToolRegistry;
-
     private final List<PendingApproval> pendingOps;
 
     private final boolean fullAuthMode;
@@ -108,7 +104,6 @@ public class SfcToolCallingManager implements ToolCallingManager {
      * @param executionManager               工具执行管理器，负责实际执行单次工具调用并发送 END
      * @param channel                        消息通道，用于发送 TOOL_CALL_START
      * @param user                           当前用户，用于绑定到工具执行线程的身份上下文（{@code SfcCurrentUserSupport}）；可为 null
-     * @param sensitiveToolRegistry          敏感工具注册表
      * @param pendingOps                     待批准的操作列表
      * @param fullAuthMode                   是否完全授权模式，开启后敏感工具直接执行无需用户批准
      * @param conversationId                 当前 AI 会话 ID，用于敏感工具调用记录
@@ -120,7 +115,6 @@ public class SfcToolCallingManager implements ToolCallingManager {
                                  ToolExecutionManager executionManager,
                                  MessageChannel channel,
                                  @Nullable UserPrincipal user,
-                                 SensitiveToolRegistry sensitiveToolRegistry,
                                  List<PendingApproval> pendingOps,
                                  boolean fullAuthMode,
                                  String conversationId,
@@ -131,7 +125,6 @@ public class SfcToolCallingManager implements ToolCallingManager {
         this.executionManager = executionManager;
         this.channel = channel;
         this.user = user;
-        this.sensitiveToolRegistry = sensitiveToolRegistry;
         this.pendingOps = pendingOps;
         this.fullAuthMode = fullAuthMode;
         this.conversationId = conversationId;
@@ -201,15 +194,17 @@ public class SfcToolCallingManager implements ToolCallingManager {
                 returnDirect = returnDirect && toolCallback.getToolMetadata().returnDirect();
             }
 
-            String toolCallResult = executeSingleToolCall(toolCallback, toolCall.id(), toolName,
+            ToolCallExecutionResult executionResult = executeSingleToolCall(toolCallback, toolCall.id(), toolName,
                     finalToolInputArguments, toolContext);
 
-            List<MediaAttachmentVo> attachments = NetdiskImageTools.TOOL_NAME.equals(toolName)
-                    ? MediaMessageSupport.extractAttachmentsFromToolResult(toolCallResult)
-                    : List.of();
-            toolResultParts.add(new ToolResultPart(toolCall.id(), toolName,
-                    List.of(TextPart.of(toolCallResult != null ? toolCallResult : "")),
-                    false, null, MediaMessageSupport.toToolAttributes(attachments)));
+            toolResultParts.add(new ToolResultPart(
+                    toolCall.id(),
+                    toolName,
+                    List.of(TextPart.of(executionResult.text())),
+                    false,
+                    null,
+                    MediaMessageSupport.toToolAttributes(executionResult.attachments())
+            ));
         }
 
         ToolResponseMessage toolResponseMessage = ToolResponseMessage.builder().results(toolResultParts).build();
@@ -301,17 +296,17 @@ public class SfcToolCallingManager implements ToolCallingManager {
      * @param toolCallId             工具调用 ID
      * @param toolName               工具名称
      * @param finalToolInputArguments 工具输入参数（JSON 字符串，非空）
-     * @param toolContext            工具上下文
-     * @return 工具执行结果字符串
+     * @param toolContext             工具上下文
+     * @return 工具结构化执行结果（含文本与可选媒体附件）
      */
-    private String executeSingleToolCall(ToolCallback toolCallback, String toolCallId, String toolName,
-                                          String finalToolInputArguments, ToolContext toolContext) {
+    private ToolCallExecutionResult executeSingleToolCall(ToolCallback toolCallback, String toolCallId, String toolName,
+                                                          String finalToolInputArguments, ToolContext toolContext) {
         try {
             return executionManager.executeToolCall(toolCallback, toolCallId, toolName,
                     finalToolInputArguments, toolContext, user, channel,
-                    sensitiveToolRegistry, pendingOps, conversationId);
+                    pendingOps, conversationId);
         } catch (ToolExecutionException ex) {
-            return toolExecutionExceptionProcessor.process(ex);
+            return ToolCallExecutionResult.textOnly(toolExecutionExceptionProcessor.process(ex));
         }
     }
 

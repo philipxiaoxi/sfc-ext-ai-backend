@@ -7,7 +7,7 @@ import com.sfc.ai.core.session.AiTurnRecordService;
 import com.sfc.ai.core.session.SessionToolCallCompensator;
 import com.sfc.ai.core.tool.PendingApproval;
 import com.sfc.ai.core.tool.RegisteredTool;
-import com.sfc.ai.core.tool.SensitiveToolRegistry;
+import com.sfc.ai.core.tool.SfcToolMetadata;
 import com.sfc.ai.model.chat.payload.ApprovePayload;
 import com.sfc.ai.model.chat.payload.ChatPayload;
 import com.sfc.ai.model.chat.payload.DonePayload;
@@ -85,9 +85,6 @@ public class AgentExecutor {
     /** 待批准的操作列表（线程安全，执行线程阻塞等待期间由消息处理线程完成决策） */
     private final List<PendingApproval> pendingOperations = Collections.synchronizedList(new ArrayList<>());
 
-    /** 敏感工具注册表 */
-    private final SensitiveToolRegistry sensitiveToolRegistry;
-
     /** 关闭标志位，CAS 保证幂等关闭 */
     private final AtomicBoolean stopped = new AtomicBoolean(false);
 
@@ -100,7 +97,6 @@ public class AgentExecutor {
      * @param turnRecordService      轮次终态记录服务
      * @param aiConversationService 会话目录服务
      * @param config                Agent 执行器配置
-     * @param sensitiveToolRegistry 敏感工具注册表
      * @param recordService         敏感工具调用记录服务
      */
     public AgentExecutor(MessageChannel channel,
@@ -109,7 +105,6 @@ public class AgentExecutor {
                           AiTurnRecordService turnRecordService,
                           AiConversationService aiConversationService,
                           AgentExecutorConfig config,
-                          SensitiveToolRegistry sensitiveToolRegistry,
                           SensitiveToolCallRecordService recordService) {
         this.channel = channel;
         this.chatRunner = chatRunner;
@@ -117,7 +112,6 @@ public class AgentExecutor {
         this.turnRecordService = turnRecordService;
         this.aiConversationService = aiConversationService;
         this.config = config;
-        this.sensitiveToolRegistry = sensitiveToolRegistry;
         this.toolExecutionManager = new ToolExecutionManager(recordService, config.getMaxToolPayloadLength());
     }
 
@@ -308,16 +302,14 @@ public class AgentExecutor {
     private void handleRegisterTool(UserRequest request) {
         RegisterToolPayload payload = SfcMapperHolder.mapper.convertValue(
                 request.getData(), RegisterToolPayload.class);
+        SfcToolMetadata metadata = SfcToolMetadata.forRegisteredTool(
+                payload.isSensitive(), payload.getPurposeTemplate());
         registeredTools.put(payload.getName(),
                 toolExecutionManager.createChannelMediatedTool(
-                        new RegisteredTool(payload.getName(), payload.getDescription(), payload.getParameters()),
+                        new RegisteredTool(payload.getName(), payload.getDescription(),
+                                payload.getParameters(), metadata),
                         channel));
-        // 客户端注册敏感工具
-        if (payload.isSensitive() && payload.getPurposeTemplate() != null) {
-            sensitiveToolRegistry.register(payload.getName(), payload.getPurposeTemplate());
-            log.debug("注册客户端敏感工具: {} -> {}", payload.getName(), payload.getPurposeTemplate());
-        }
-        log.debug("通过 MessageChannel 注册工具: {}", payload.getName());
+        log.debug("通过 MessageChannel 注册工具: {} (sensitive={})", payload.getName(), metadata.isSensitive());
         channel.send(LlmMessageType.REGISTER_TOOL_ACK, payload.getName());
     }
 

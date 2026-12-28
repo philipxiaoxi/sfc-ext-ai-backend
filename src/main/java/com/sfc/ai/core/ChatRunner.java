@@ -15,7 +15,6 @@ import com.sfc.ai.core.mcp.McpClientManager;
 import com.sfc.ai.core.session.AiTurnRecordService;
 import com.sfc.ai.core.tool.FallbackToolCallbackResolver;
 import com.sfc.ai.core.tool.PendingApproval;
-import com.sfc.ai.core.tool.SensitiveToolRegistry;
 import com.sfc.ai.core.tool.SfcToolCallingManager;
 import com.sfc.ai.core.tool.ToolProvider;
 import com.sfc.ai.identity.SfcCurrentUserSupport;
@@ -83,7 +82,6 @@ public class ChatRunner {
     private final ChatClientService chatClientService;
     private final ToolProvider toolProvider;
     private final ConversationTitleGenerator titleGenerator;
-    private final SensitiveToolRegistry sensitiveToolRegistry;
     private final AiConversationService aiConversationService;
     private final AiTurnRecordService turnRecordService;
     private final McpClientManager mcpClientManager;
@@ -178,10 +176,8 @@ public class ChatRunner {
         // 4. 工具聚合 + ToolCallingManager
         List<ToolCallback> allTools = new ArrayList<>();
         allTools.addAll(registeredTools.values());
-        allTools.addAll(toolProvider.allToolCallbacks());
-        if (mediaCapabilitySupport.supports(ctx.model(), ctx.adapter(), MediaModality.IMAGE)) {
-            allTools.addAll(toolProvider.imageReadToolCallbacks());
-        }
+        allTools.addAll(toolProvider.resolveToolCallbacks(
+                modality -> mediaCapabilitySupport.supports(ctx.model(), ctx.adapter(), modality)));
         // 4.1 加载当前用户已启用的 MCP 服务工具（单个 MCP 故障降级跳过并通知前端）
         if (currentUser != null && currentUser.getId() != null) {
             McpClientManager.McpToolResolutionResult mcpResult =
@@ -197,7 +193,7 @@ public class ChatRunner {
                 new FallbackToolCallbackResolver(),
                 DefaultToolExecutionExceptionProcessor.builder().build(),
                 toolExecutionManager, channel, currentUser,
-                sensitiveToolRegistry, pendingOps,
+                pendingOps,
                 config.isFullAuthMode(),
                 sessionContext.getConversationId(),
                 mediaTurnBudget,

@@ -116,29 +116,6 @@ public final class MediaMessageSupport {
     }
 
     /**
-     * 从 read_netdisk_image 工具返回的 JSON 文本中提取附件元数据。
-     *
-     * @param result 工具结果字符串
-     * @return 其中的附件列表；不是图片工具结果或解析失败时为空
-     */
-    public static List<MediaAttachmentVo> extractAttachmentsFromToolResult(String result) {
-        if (result == null || result.isBlank()) {
-            return List.of();
-        }
-        try {
-            var root = SfcMapperHolder.mapper.readTree(result);
-            if (root == null || !root.isObject() || !root.has("attachments") || !root.get("attachments").isArray()) {
-                return List.of();
-            }
-            List<MediaAttachmentVo> attachments = SfcMapperHolder.mapper.convertValue(
-                    root.get("attachments"), ATTACHMENT_LIST_TYPE);
-            return attachments == null ? List.of() : attachments;
-        } catch (Exception e) {
-            return List.of();
-        }
-    }
-
-    /**
      * 将附件列表编码为 JSON。
      *
      * @param attachments 附件列表

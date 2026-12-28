@@ -50,6 +50,11 @@ public class ChannelMediatedToolCallback implements ToolCallback {
     }
 
     @Override
+    public @NonNull SfcToolMetadata getToolMetadata() {
+        return tool.getMetadata() != null ? tool.getMetadata() : SfcToolMetadata.DEFAULT;
+    }
+
+    @Override
     public @NonNull String call(@NonNull String toolInput) {
         String toolCallId = UUID.randomUUID().toString();
         CompletableFuture<String> future = new CompletableFuture<>();

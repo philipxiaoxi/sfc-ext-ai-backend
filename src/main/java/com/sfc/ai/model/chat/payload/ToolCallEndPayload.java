@@ -42,7 +42,7 @@ public class ToolCallEndPayload {
     private String errorMessage;
 
     /**
-     * 本次工具调用读取并加入会话上下文的媒体附件元数据（当前仅 read_netdisk_image 图片）
+     * 本次工具调用读取并加入会话上下文的媒体附件元数据
      */
     private List<MediaAttachmentVo> attachments;
 }
