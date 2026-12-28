@@ -1,5 +1,6 @@
 package com.sfc.ai.tool;
 
+import com.sfc.ai.constant.NetdiskType;
 import com.sfc.ai.identity.SfcCurrentUserSupport;
 import com.sfc.cloud.exception.SfcRemoteApiException;
 import com.sfc.cloud.model.SfcFileInfo;
@@ -23,30 +24,35 @@ public final class NetDiskToolUtils {
     }
 
     /**
-     * 将网盘类型字符串解析为用户 ID
+     * 将网盘类型字符串解析为用户 ID。
      *
-     * @param disk 网盘类型，"public" 表示公共网盘，"private" 表示当前用户的私人网盘
-     * @return 对应的用户 ID
+     * @param disk 网盘类型，取值见 {@link NetdiskType#getValue()}：
+     *             {@link NetdiskType#PUBLIC} 表示公共网盘，
+     *             {@link NetdiskType#PRIVATE} 表示当前用户的私人网盘
+     * @return 对应的用户 ID；公共网盘返回 {@link SfcUserConstants#PUBLIC_USER_ID}
      * @throws IllegalArgumentException 当 disk 参数无效或 private 模式下未获取到用户上下文时抛出
      */
     public static long resolveUid(String disk) {
-        return switch (disk) {
-            case "public" -> SfcUserConstants.PUBLIC_USER_ID;
-            case "private" -> {
+        NetdiskType diskType = NetdiskType.findByValue(disk)
+                .orElseThrow(() -> new IllegalArgumentException("disk 参数必须为 'public' 或 'private'"));
+        return switch (diskType) {
+            case PUBLIC -> SfcUserConstants.PUBLIC_USER_ID;
+            case PRIVATE -> {
                 Long uid = SfcCurrentUserSupport.getCurrentUid();
                 if (uid == null) {
                     throw new IllegalArgumentException("private 模式需要用户登录");
                 }
                 yield uid;
             }
-            default -> throw new IllegalArgumentException("disk 参数必须为 'public' 或 'private'");
         };
     }
 
     /**
      * 解析网盘类型为 UID，并将参数错误转换为业务异常。
      *
-     * @param disk 网盘类型，"public" 表示公共网盘，"private" 表示当前用户的私人网盘；允许首尾空白
+     * @param disk 网盘类型，取值见 {@link NetdiskType#getValue()}：
+     *             {@link NetdiskType#PUBLIC} 表示公共网盘，
+     *             {@link NetdiskType#PRIVATE} 表示当前用户的私人网盘；允许首尾空白
      * @return 对应的用户 ID
      * @throws SfcJsonException 网盘类型非法或 private 模式没有登录用户上下文时抛出
      */
@@ -84,7 +90,7 @@ public final class NetDiskToolUtils {
      *
      * @param fileClient sfc-core 网盘文件客户端
      * @param uid        目录所属用户 ID，公共网盘为 0
-     * @param disk       网盘类型，仅用于错误提示
+     * @param disk       网盘类型，取值见 {@link NetdiskType#getValue()}，仅用于错误提示
      * @param path       目录路径
      * @param name       条目名称（不含路径）
      * @return 匹配的条目；目录不存在或其中没有同名条目时返回 null
@@ -124,7 +130,7 @@ public final class NetDiskToolUtils {
      *
      * @param fileClient sfc-core 网盘文件客户端
      * @param uid        文件所属用户 ID，公共网盘为 0
-     * @param disk       网盘类型，仅用于错误提示
+     * @param disk       网盘类型，取值见 {@link NetdiskType#getValue()}，仅用于错误提示
      * @param path       文件所在目录路径
      * @param name       文件名（不含路径）
      * @return 匹配的文件信息
@@ -182,6 +188,27 @@ public final class NetDiskToolUtils {
             }
         }
         return false;
+    }
+
+    /**
+     * 从异常 cause 链中查找 sfc-core 远程业务异常。
+     *
+     * @param throwable 异常
+     * @return 查找到的远程业务异常；cause 链中没有时返回 null
+     */
+    public static SfcRemoteApiException findRemoteApiException(Throwable throwable) {
+        Throwable current = throwable;
+        while (current != null) {
+            if (current instanceof SfcRemoteApiException remoteApiException) {
+                return remoteApiException;
+            }
+            Throwable cause = current.getCause();
+            if (cause == current) {
+                break;
+            }
+            current = cause;
+        }
+        return null;
     }
 
     /**

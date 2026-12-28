@@ -2,6 +2,10 @@ package com.sfc.ai.service.impl;
 
 import com.sfc.ai.model.chat.payload.UsageUpdatePayload;
 import com.sfc.ai.model.chat.session.AiTokenUsage;
+import com.sfc.ai.constant.MediaModality;
+import com.sfc.ai.core.media.MediaConversationSupport;
+import com.sfc.ai.core.media.MediaMessageSupport;
+import com.sfc.ai.model.media.MediaAttachmentVo;
 import com.sfc.ai.model.po.AiConversation;
 import com.sfc.ai.model.vo.ConversationHistoryVo;
 import com.sfc.ai.model.vo.HistoryMessageVo;
@@ -16,6 +20,7 @@ import com.sfc.common.utils.SfcStringUtils;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.part.ToolResultPart;
 import org.springframework.ai.chat.messages.part.ReasoningPart;
 import org.springframework.ai.session.EventFilter;
 import org.springframework.ai.session.EventType;
@@ -48,6 +53,10 @@ public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation
     /** 会话目录 JPA 仓库。 */
     @Autowired
     private AiConversationRepo aiConversationRepo;
+
+    /** 活动上下文媒体模态读取组件。 */
+    @Autowired
+    private MediaConversationSupport mediaConversationSupport;
 
     @Override
     public List<AiConversation> findByUidOrderByUpdateAtDesc(Long uid) {
@@ -111,6 +120,9 @@ public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation
         vo.setTitle(conversation.getTitle());
         vo.setMessages(flattenMessages(events));
         vo.setUsage(aggregateConversationUsage(events));
+        vo.setActiveModalities(mediaConversationSupport.getActiveModalities(conversationId).stream()
+                .map(MediaModality::getValue)
+                .toList());
         return vo;
     }
 
@@ -144,12 +156,14 @@ public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation
                     }
                 }
             } else if (message instanceof ToolResponseMessage toolResponseMessage) {
-                for (ToolResponseMessage.ToolResponse response : toolResponseMessage.getResponses()) {
+                for (ToolResultPart part : toolResponseMessage.getResults()) {
+                    ToolResponseMessage.ToolResponse response = part.toToolResponse();
                     if (Objects.equals(toolCallId, response.id())) {
                         if (!SfcStringUtils.hasText(detail.getToolName())) {
                             detail.setToolName(response.name());
                         }
                         detail.setResult(toJson(response.responseData()));
+                        detail.setAttachments(MediaMessageSupport.getToolAttachments(part));
                         found = true;
                     }
                 }
@@ -220,7 +234,11 @@ public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation
             }
             Message message = event.getMessage();
             switch (message.getMessageType()) {
-                case USER -> result.add(HistoryMessageVo.user(message.getText()));
+                case USER -> {
+                    HistoryMessageVo userMessage = HistoryMessageVo.user(message.getText());
+                    userMessage.setAttachments(MediaMessageSupport.getUserAttachments(message));
+                    result.add(userMessage);
+                }
 
                 case ASSISTANT -> {
                     AssistantMessage assistant = (AssistantMessage) message;
@@ -244,11 +262,16 @@ public class AiConversationServiceImpl extends SfcCrudServiceImpl<AiConversation
 
                 case TOOL -> {
                     if (message instanceof ToolResponseMessage toolResponseMessage) {
-                        for (ToolResponseMessage.ToolResponse response : toolResponseMessage.getResponses()) {
+                        for (ToolResultPart part : toolResponseMessage.getResults()) {
+                            ToolResponseMessage.ToolResponse response = part.toToolResponse();
                             HistoryMessageVo pending = pendingTools.get(response.id());
                             if (pending != null) {
                                 pending.setResult(toJson(response.responseData()));
                                 pending.setStatus("done");
+                                List<MediaAttachmentVo> attachments = MediaMessageSupport.getToolAttachments(part);
+                                if (!attachments.isEmpty()) {
+                                    pending.setAttachments(attachments);
+                                }
                             }
                         }
                     }

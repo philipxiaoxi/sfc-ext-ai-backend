@@ -1,5 +1,6 @@
 package com.sfc.ai.model.vo;
 
+import com.sfc.ai.constant.MediaModality;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -26,7 +27,7 @@ public class LlmModelDiscoveryItemVo {
     private Integer contextLength;
 
     /**
-     * 支持的输入模态，未知时为空数组
+     * 模型支持的输入模态标识列表，已知取值见 {@link MediaModality}，未知时为空数组
      */
     private List<String> inputModalities = new ArrayList<>();
 

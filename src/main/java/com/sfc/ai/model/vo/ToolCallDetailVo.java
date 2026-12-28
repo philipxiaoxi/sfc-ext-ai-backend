@@ -1,6 +1,9 @@
 package com.sfc.ai.model.vo;
 
+import com.sfc.ai.model.media.MediaAttachmentVo;
 import lombok.Data;
+
+import java.util.List;
 
 /**
  * 单次工具调用的完整详情 VO（包含输入参数与执行结果）。
@@ -26,4 +29,9 @@ public class ToolCallDetailVo {
      * 工具执行结果（JSON 序列化字符串，未找到结果时可能为 null）
      */
     private String result;
+
+    /**
+     * 本次工具调用直接送入模型的媒体附件元数据
+     */
+    private List<MediaAttachmentVo> attachments;
 }

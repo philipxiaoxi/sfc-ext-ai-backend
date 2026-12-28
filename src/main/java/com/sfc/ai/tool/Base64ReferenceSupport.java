@@ -5,11 +5,12 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
+import com.sfc.cloud.exception.SfcRemoteApiException;
 import com.sfc.cloud.model.SfcFileInfo;
 import com.sfc.cloud.remote.client.SfcCoreFileClient;
+import com.sfc.cloud.remote.client.support.SfcDiskFileResource;
 import com.sfc.common.exception.SfcJsonException;
 import com.sfc.common.utils.SfcStringUtils;
-import feign.Response;
 import okhttp3.MediaType;
 import okhttp3.RequestBody;
 import okio.BufferedSink;
@@ -195,12 +196,12 @@ final class Base64ReferenceSupport {
         }
 
         /**
-         * 发起网盘源文件下载请求；调用方负责关闭响应。
+         * 创建网盘源文件延迟下载资源；每次打开输入流才发起下载，调用方负责关闭流。
          *
          * @param file 已解析的源文件
-         * @return Feign 原始下载响应
+         * @return 延迟下载的远程文件资源
          */
-        private Response download(ResolvedFile file) {
+        private SfcDiskFileResource download(ResolvedFile file) {
             return fileClient.download(file.uid(), file.fullPath());
         }
     }
@@ -359,40 +360,38 @@ final class Base64ReferenceSupport {
         if (file.expectedSize() >= 0 && file.expectedSize() > fileLimit) {
             throw new SfcJsonException(413, limitMessage);
         }
-        try (Response response = context.download(file)) {
-            if (response.status() == 404) {
+        try (InputStream input = context.download(file).getInputStream();
+             ByteArrayOutputStream output = new ByteArrayOutputStream(
+                     (int) Math.min(fileLimit, 8192L))) {
+            byte[] buffer = new byte[STREAM_BUFFER_SIZE];
+            long total = 0L;
+            int length;
+            while ((length = input.read(buffer)) != -1) {
+                if (length == 0) {
+                    continue;
+                }
+                if (total + length > fileLimit) {
+                    throw new SfcJsonException(413, limitMessage);
+                }
+                if (file.expectedSize() < 0) {
+                    context.consumeUnknownSourceBytes(length);
+                }
+                total += length;
+                output.write(buffer, 0, length);
+            }
+            if (file.expectedSize() >= 0 && total != file.expectedSize()) {
+                throw new SfcJsonException(502, "网盘源文件大小与元数据不一致: " + file.fullPath());
+            }
+            return output.toByteArray();
+        } catch (IOException e) {
+            SfcRemoteApiException remote = NetDiskToolUtils.findRemoteApiException(e);
+            if (remote != null && remote.isNotFound()) {
                 throw new SfcJsonException(404, "网盘源文件不存在: " + file.fullPath());
             }
-            if (response.status() != 200) {
-                throw new SfcJsonException(502, "读取网盘源文件失败[HTTP " + response.status() + "]: "
+            if (remote != null) {
+                throw new SfcJsonException(502, "读取网盘源文件失败[HTTP " + remote.getHttpStatus() + "]: "
                         + file.fullPath());
             }
-            Response.Body body = response.body();
-            try (InputStream input = body == null ? InputStream.nullInputStream() : body.asInputStream();
-                 ByteArrayOutputStream output = new ByteArrayOutputStream(
-                         (int) Math.min(fileLimit, 8192L))) {
-                byte[] buffer = new byte[STREAM_BUFFER_SIZE];
-                long total = 0L;
-                int length;
-                while ((length = input.read(buffer)) != -1) {
-                    if (length == 0) {
-                        continue;
-                    }
-                    if (total + length > fileLimit) {
-                        throw new SfcJsonException(413, limitMessage);
-                    }
-                    if (file.expectedSize() < 0) {
-                        context.consumeUnknownSourceBytes(length);
-                    }
-                    total += length;
-                    output.write(buffer, 0, length);
-                }
-                if (file.expectedSize() >= 0 && total != file.expectedSize()) {
-                    throw new SfcJsonException(502, "网盘源文件大小与元数据不一致: " + file.fullPath());
-                }
-                return output.toByteArray();
-            }
-        } catch (IOException e) {
             throw new SfcJsonException(502, "读取网盘源文件失败: " + Base64Support.messageOf(e));
         }
     }
@@ -406,34 +405,32 @@ final class Base64ReferenceSupport {
      * @throws IOException 读取源文件或写入请求体失败时抛出
      */
     static void writeRawFile(ResolvedFile file, BufferedSink sink, Context context) throws IOException {
-        try (Response response = context.download(file)) {
-            validateDownloadResponse(response, file);
-            Response.Body body = response.body();
-            try (InputStream input = body == null ? InputStream.nullInputStream() : body.asInputStream()) {
-                byte[] buffer = new byte[STREAM_BUFFER_SIZE];
-                long total = 0L;
-                int length;
-                while ((length = input.read(buffer)) != -1) {
-                    if (length == 0) {
-                        continue;
-                    }
-                    if (Thread.currentThread().isInterrupted()) {
-                        throw new IOException("上传已中断");
-                    }
-                    total += length;
-                    if (file.expectedSize() >= 0) {
-                        if (total > file.expectedSize()) {
-                            throw new IOException("网盘源文件大小与元数据不一致: " + file.fullPath());
-                        }
-                    } else {
-                        context.consumeUnknownSourceBytes(length);
-                    }
-                    sink.write(buffer, 0, length);
+        try (InputStream input = context.download(file).getInputStream()) {
+            byte[] buffer = new byte[STREAM_BUFFER_SIZE];
+            long total = 0L;
+            int length;
+            while ((length = input.read(buffer)) != -1) {
+                if (length == 0) {
+                    continue;
                 }
-                if (file.expectedSize() >= 0 && total != file.expectedSize()) {
-                    throw new IOException("网盘源文件大小与元数据不一致: " + file.fullPath());
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new IOException("上传已中断");
                 }
+                total += length;
+                if (file.expectedSize() >= 0) {
+                    if (total > file.expectedSize()) {
+                        throw new IOException("网盘源文件大小与元数据不一致: " + file.fullPath());
+                    }
+                } else {
+                    context.consumeUnknownSourceBytes(length);
+                }
+                sink.write(buffer, 0, length);
             }
+            if (file.expectedSize() >= 0 && total != file.expectedSize()) {
+                throw new IOException("网盘源文件大小与元数据不一致: " + file.fullPath());
+            }
+        } catch (IOException e) {
+            throw translateDownloadFailure(e, file);
         }
     }
 
@@ -446,45 +443,45 @@ final class Base64ReferenceSupport {
      * @throws IOException 读取源文件或写入请求体失败时抛出
      */
     static void writeBase64File(ResolvedFile file, BufferedSink sink, Context context) throws IOException {
-        try (Response response = context.download(file)) {
-            validateDownloadResponse(response, file);
-            Response.Body body = response.body();
-            try (InputStream input = body == null ? InputStream.nullInputStream() : body.asInputStream()) {
-                long[] total = {0L};
-                OutputStream rawSink = sink.outputStream();
-                Base64Support.writeBase64Stream(input, rawSink, length -> {
-                    total[0] += length;
-                    if (file.expectedSize() >= 0) {
-                        if (total[0] > file.expectedSize()) {
-                            throw new StreamingSourceSizeException("网盘源文件大小与元数据不一致: " + file.fullPath());
-                        }
-                    } else {
-                        context.consumeUnknownSourceBytes(length);
+        try (InputStream input = context.download(file).getInputStream()) {
+            long[] total = {0L};
+            OutputStream rawSink = sink.outputStream();
+            Base64Support.writeBase64Stream(input, rawSink, length -> {
+                total[0] += length;
+                if (file.expectedSize() >= 0) {
+                    if (total[0] > file.expectedSize()) {
+                        throw new StreamingSourceSizeException("网盘源文件大小与元数据不一致: " + file.fullPath());
                     }
-                });
-                if (file.expectedSize() >= 0 && total[0] != file.expectedSize()) {
-                    throw new IOException("网盘源文件大小与元数据不一致: " + file.fullPath());
+                } else {
+                    context.consumeUnknownSourceBytes(length);
                 }
-            } catch (StreamingSourceSizeException e) {
-                throw new IOException(e.getMessage());
+            });
+            if (file.expectedSize() >= 0 && total[0] != file.expectedSize()) {
+                throw new IOException("网盘源文件大小与元数据不一致: " + file.fullPath());
             }
+        } catch (StreamingSourceSizeException e) {
+            throw new IOException(e.getMessage());
+        } catch (IOException e) {
+            throw translateDownloadFailure(e, file);
         }
     }
 
     /**
-     * 校验下载响应状态与正文，失败时抛出 IOException。
+     * 将远程下载失败转换为与原调用方一致的 IOException 语义。
      *
-     * @param response 下载响应
-     * @param file     已解析的源文件
-     * @throws IOException 文件不存在或下载失败时抛出
+     * @param failure 打开或读取下载流时的异常
+     * @param file    已解析的源文件
+     * @return 文件不存在或 HTTP 失败时转换后的 IOException；其它读取失败时返回原异常
      */
-    private static void validateDownloadResponse(Response response, ResolvedFile file) throws IOException {
-        if (response.status() == 404) {
-            throw new IOException("网盘源文件不存在: " + file.fullPath());
+    private static IOException translateDownloadFailure(IOException failure, ResolvedFile file) {
+        SfcRemoteApiException remote = NetDiskToolUtils.findRemoteApiException(failure);
+        if (remote == null) {
+            return failure;
         }
-        if (response.status() != 200) {
-            throw new IOException("读取网盘源文件失败[HTTP " + response.status() + "]: " + file.fullPath());
+        if (remote.isNotFound()) {
+            return new IOException("网盘源文件不存在: " + file.fullPath(), failure);
         }
+        return new IOException("读取网盘源文件失败[HTTP " + remote.getHttpStatus() + "]: " + file.fullPath(), failure);
     }
 
     /**

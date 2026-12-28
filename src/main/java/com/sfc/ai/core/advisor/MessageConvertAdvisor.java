@@ -1,10 +1,17 @@
 package com.sfc.ai.core.advisor;
 
 import com.sfc.ai.core.adapter.LlmChatAdapter;
+import com.sfc.ai.core.media.MediaMessageHydrator;
 import org.jspecify.annotations.NonNull;
 import org.springframework.ai.chat.client.ChatClientRequest;
 import org.springframework.ai.chat.client.ChatClientResponse;
 import org.springframework.ai.chat.client.advisor.api.AdvisorChain;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.content.Media;
+
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 调用 {@link LlmChatAdapter#preprocessMessages} 对消息列表进行厂商特定预处理的 Advisor。
@@ -20,18 +27,26 @@ public class MessageConvertAdvisor  extends SfcBaseAdvisor {
 
     private final LlmChatAdapter adapter;
 
+    /** 模型调用前按附件引用装配媒体的组件。 */
+    private final MediaMessageHydrator mediaMessageHydrator;
+
+    /** 当前一次 ChatClient 调用内的附件媒体缓存。 */
+    private final Map<String, Media> mediaCache = new ConcurrentHashMap<>();
+
     /**
      * 创建消息转换 Advisor。
      *
-     * @param adapter 当前请求使用的聊天适配器
+     * @param adapter              当前请求使用的聊天适配器
+     * @param mediaMessageHydrator 模型调用前媒体装配组件
      */
-    public MessageConvertAdvisor(LlmChatAdapter adapter) {
+    public MessageConvertAdvisor(LlmChatAdapter adapter, MediaMessageHydrator mediaMessageHydrator) {
         this.adapter = adapter;
+        this.mediaMessageHydrator = mediaMessageHydrator;
     }
 
     @Override
     public @NonNull ChatClientRequest before(@NonNull ChatClientRequest request, @NonNull AdvisorChain chain) {
-        var messages = request.prompt().getInstructions();
+        List<Message> messages = mediaMessageHydrator.hydrate(request.prompt().getInstructions(), mediaCache);
         var converted = adapter.preprocessMessages(messages);
         return request.mutate()
                 .prompt(request.prompt().mutate().messages(converted).build())

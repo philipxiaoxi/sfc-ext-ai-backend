@@ -3,7 +3,6 @@ package com.sfc.ai.core;
 import com.sfc.ai.core.channel.MessageChannel;
 import com.sfc.ai.core.session.AiTurnRecordService;
 import com.sfc.ai.core.session.SessionToolCallCompensator;
-import com.sfc.ai.core.tool.SensitiveToolRegistry;
 import com.sfc.ai.service.AiConversationService;
 import com.sfc.ai.service.SensitiveToolCallRecordService;
 import lombok.RequiredArgsConstructor;
@@ -15,8 +14,8 @@ import lombok.RequiredArgsConstructor;
  * {@link AgentExecutor}，无需感知其内部依赖。
  * <p>
  * 工厂自身为 Spring 单例，持有 {@link ChatRunner}、{@link SessionToolCallCompensator}、
- * {@link AiTurnRecordService}、{@link AiConversationService}、{@link SensitiveToolRegistry}、
- * {@link SensitiveToolCallRecordService} 六个无状态协作 Bean。
+ * {@link AiTurnRecordService}、{@link AiConversationService}、
+ * {@link SensitiveToolCallRecordService} 五个无状态协作 Bean。
  */
 @RequiredArgsConstructor
 public class AgentExecutorFactory {
@@ -25,7 +24,6 @@ public class AgentExecutorFactory {
     private final SessionToolCallCompensator compensator;
     private final AiTurnRecordService turnRecordService;
     private final AiConversationService aiConversationService;
-    private final SensitiveToolRegistry sensitiveToolRegistry;
     private final SensitiveToolCallRecordService recordService;
 
     /**
@@ -37,6 +35,6 @@ public class AgentExecutorFactory {
      */
     public AgentExecutor create(MessageChannel channel, AgentExecutorConfig config) {
         return new AgentExecutor(channel, chatRunner, compensator, turnRecordService, aiConversationService, config,
-                sensitiveToolRegistry, recordService);
+                recordService);
     }
 }

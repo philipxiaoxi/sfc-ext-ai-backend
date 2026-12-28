@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.openai.core.JsonNumber;
 import com.openai.core.JsonValue;
 import com.openai.models.completions.CompletionUsage;
+import com.sfc.ai.constant.MediaModality;
 import com.sfc.ai.model.po.LlmModel;
 import com.sfc.ai.model.po.LlmProvider;
 import com.sfc.common.utils.SfcMapperHolder;
@@ -64,6 +65,17 @@ public class OpenAiChatAdapter implements LlmChatAdapter {
                                 .build())
                         .build())
                 .build();
+    }
+
+    /**
+     * OpenAI 兼容客户端支持以 image_url 内容部件发送图片。
+     *
+     * @param modality 媒体模态标识
+     * @return 图片模态返回 true，其余暂不支持
+     */
+    @Override
+    public boolean supportsInputModality(String modality) {
+        return MediaModality.IMAGE.getValue().equalsIgnoreCase(modality) || MediaModality.TEXT.getValue().equalsIgnoreCase(modality);
     }
 
     @Nullable

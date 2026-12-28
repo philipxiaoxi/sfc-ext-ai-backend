@@ -1,6 +1,9 @@
 package com.sfc.ai.model.chat.payload;
 
+import com.sfc.ai.model.media.MediaAttachmentVo;
 import lombok.Data;
+
+import java.util.List;
 
 /**
  * TOOL_CALL_END 消息类型的专属数据，包含工具调用 id、名称、执行结果和状态。
@@ -37,4 +40,9 @@ public class ToolCallEndPayload {
      * 错误信息（{@link ToolCallStatus#ERROR} 或 {@link ToolCallStatus#CANCELLED} 时有值）
      */
     private String errorMessage;
+
+    /**
+     * 本次工具调用读取并加入会话上下文的媒体附件元数据
+     */
+    private List<MediaAttachmentVo> attachments;
 }

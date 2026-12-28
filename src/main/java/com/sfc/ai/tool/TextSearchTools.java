@@ -4,7 +4,6 @@ import com.sfc.common.exception.SfcJsonException;
 import com.sfc.cloud.remote.client.SfcCoreFileClient;
 import com.sfc.cloud.model.SfcFileInfo;
 import com.sfc.common.utils.SfcStringUtils;
-import feign.Response;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -44,7 +43,7 @@ import java.util.regex.PatternSyntaxException;
  *   <li><b>累计下载字节上限</b> {@value #MAX_TOTAL_SCAN_BYTES} 字节：达到上限后停止继续下载新文件。</li>
  * </ul>
  * <p>流与内存控制：任意时刻<b>只打开一个</b>远程文件的响应流，读完（或跳过）即通过 try-with-resources
- * 依次关闭 {@link InputStream} 与 {@link Response}，绝不并发打开整个网盘的流；单次扫描的峰值内存为
+ * 关闭输入流并释放该次下载响应，绝不并发打开整个网盘的流；单次扫描的峰值内存为
  * 单个文件的内容（≤ {@value #MAX_FILE_SIZE} 字节）。</p>
  */
 public class TextSearchTools {
@@ -162,8 +161,8 @@ public class TextSearchTools {
     /**
      * 下载并扫描单个网盘文件，把命中的行追加到结果列表。
      *
-     * <p>读取过程受单文件大小上限约束且完全串行：先通过 {@link SfcCoreFileClient#download} 拿到响应，
-     * 用 try-with-resources 依次关闭响应体流与响应本身，再复用宿主时期的纯文本校验与逐行匹配逻辑；
+     * <p>读取过程受单文件大小上限约束且完全串行：通过 {@link SfcCoreFileClient#download} 取得延迟资源，
+     * 每次打开输入流时远程下载，用 try-with-resources 关闭该次下载流，再复用纯文本校验与逐行匹配逻辑；
      * 文件不存在、读取失败（如 404/403）或非纯文本文件一律与原实现一样静默跳过。</p>
      *
      * @param disk       网盘类型
@@ -180,13 +179,8 @@ public class TextSearchTools {
         String name = file.getName();
         String fullPath = SfcStringUtils.appendPath(parentPath, name);
         byte[] bytes;
-        try (Response response = fileClient.download(uid, fullPath)) {
-            if (response.status() != 200 || response.body() == null) {
-                return 0L;
-            }
-            try (InputStream is = response.body().asInputStream()) {
-                bytes = readBounded(is, MAX_FILE_SIZE, fullPath);
-            }
+        try (InputStream is = fileClient.download(uid, fullPath).getInputStream()) {
+            bytes = readBounded(is, MAX_FILE_SIZE, fullPath);
             NetDiskToolUtils.validateTextFile(new ByteArrayResource(bytes), fullPath);
         } catch (Exception e) {
             // 与宿主实现一致：跳过无法读取的文件与非纯文本文件
